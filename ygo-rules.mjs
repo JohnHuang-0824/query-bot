@@ -92,7 +92,9 @@ function clean_body(t) {
 	return t
 		.replace(/`([^`]*)`_?/g, '$1')
 		.replace(INLINE_URL, '')
-		.replace(/\\s?/g, '')
+		// 「\ 」是 reStructuredText 的「這裡不要有空格」，反斜線和空格一起拿掉。
+		// ⚠️ 不能用 \s：行尾的反斜線會把下一行併上來，兩條裁定黏成一行。
+		.replace(/\\[ \t]?/g, '')
 		.replace(/\*\*([^*]*)\*\*/g, '$1')
 		.replace(/^[ \t]*\|[ \t]?/gm, '')
 		.replace(/^\.\.[ \t]+\w+::[ \t]*/gm, '')
