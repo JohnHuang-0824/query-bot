@@ -74,6 +74,19 @@ test('認不出格子的表格原樣保留', () => {
 	assert.equal(flatten_rst(broken), broken);
 });
 
+test('行內連結只拿掉網址，裁定日期和前後文字留著', () => {
+	const faq = 'https://www.db.yugioh-card.com/yugiohdb/faq_search.action?ope=5&fid=1&request_locale=ja';
+	const [section] = parse_rst([
+		'某一节',
+		'======',
+		'',
+		`| 「\`同路人\`_」\\ \`17/1/26 <${faq}>\`__ 的裁定内容写在这里。`,
+		`| 另见 \`说明页 <${faq}>\`_ ，这一行补一些字让这一节超过四十个字的收录门槛。`,
+	].join('\n'), 'c03/x.rst');
+	assert.doesNotMatch(section.body, /http|request_locale|>_|<|__/);
+	assert.match(section.body, /同路人」\s*17\/1\/26 的裁定内容写在这里。\n另见 说明页 ，/);
+});
+
 test('匯入解析出來的章節是清理過的', () => {
 	const [section] = parse_rst(SOURCE, 'c03/x.rst');
 	assert.match(section.body, /文本：「丙之卡」的效果/);

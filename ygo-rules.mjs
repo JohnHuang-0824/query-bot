@@ -74,6 +74,10 @@ function clean_title(t) {
 		.trim();
 }
 
+// 行內連結的網址「<https://…>_」。連結文字（多半是裁定日期）留著。
+// ⚠️ 網址佔語料將近三成，而且切句是在「?」斷開的 —— 網址尾巴會跟下一條
+//    裁定黏成同一句，模型引到的就是半截網址。
+const INLINE_URL = /[ \t]*<https?:\/\/[^<>\n]*>_{0,2}/g;
 
 /**
  * 清掉內文的 reStructuredText 標記。
@@ -87,6 +91,7 @@ function clean_title(t) {
 function clean_body(t) {
 	return t
 		.replace(/`([^`]*)`_?/g, '$1')
+		.replace(INLINE_URL, '')
 		.replace(/\\s?/g, '')
 		.replace(/\*\*([^*]*)\*\*/g, '$1')
 		.replace(/^[ \t]*\|[ \t]?/gm, '')
