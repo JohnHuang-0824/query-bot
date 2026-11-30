@@ -16,6 +16,7 @@
  */
 
 import { DatabaseSync } from 'node:sqlite';
+import { flatten_rst } from './ygo-rst-table.mjs';
 
 // YGO_RULES_DB 是給測試換掉語料用的（':memory:'），部署不要設。
 const DB_PATH = process.env.YGO_RULES_DB || new URL('./db/ruling.db', import.meta.url).pathname;
@@ -105,7 +106,8 @@ function clean_body(t) {
  * @param {string} file 檔名，只用來標示出處
  */
 export function parse_rst(text, file) {
-	const lines = text.split('\n');
+	// 表格和代號要先換成文字（見 ygo-rst-table.mjs）
+	const lines = flatten_rst(text).split('\n');
 	const marks = [];
 	const order = [];
 	for (let i = 0; i < lines.length - 1; i++) {
