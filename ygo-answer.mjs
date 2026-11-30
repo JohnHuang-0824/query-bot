@@ -169,7 +169,15 @@ export function numbered(text, tag) {
 }
 
 const KIND = { R: 'rule', J: 'ruling', C: 'card' };
-export const strip_marks = t => (t ?? '').replace(/⟦[^⟧]*⟧/g, '');
+export function strip_marks(t) {
+	const text = t ?? '';
+	if (!text.includes('⟦'))
+		return text;
+	// 模型常把一串編號包在括號裡「（⟦R24-5⟧, ⟦R24-10⟧）」，只刪編號會剩「（, ）」
+	return text
+		.replace(/⟦[^⟧]*⟧(?:\s*[,，、;；]?\s*⟦[^⟧]*⟧)*/g, '')
+		.replace(/\s*[（(][\s,，、;；]*[)）]/g, '');
+}
 
 /**
  * 驗證模型的 cites。純函式，不碰模型，測試直接餵進來。

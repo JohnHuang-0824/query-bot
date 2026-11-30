@@ -63,6 +63,16 @@ test('numbered：編號帶來源標籤，且每條依據各自從 1 起算', () 
 	assert.equal(a.sents.length, 2);
 });
 
+test('strip_marks：編號包在括號裡或連成一串時，不留下空括號和逗號', () => {
+	// 2026-11-30 實跑的回答是這個樣子，使用者看到的是「(, , )」
+	assert.equal(strip_marks('效果會被無效 (⟦C1-2⟧, ⟦C1-3⟧, ⟦C1-4⟧)。伴隨一個效果的發動 (⟦R22-11⟧)。'), '效果會被無效。伴隨一個效果的發動。');
+	assert.equal(strip_marks('可以（⟦R1-1⟧、⟦R1-2⟧）。'), '可以。');
+	assert.equal(strip_marks('可以⟦R1-1⟧, ⟦R1-2⟧。'), '可以。');
+	// 括號裡還有字的、本來就沒有編號的，原樣保留
+	assert.equal(strip_marks('效果（代替破壞）⟦R1-1⟧（規則 ⟦R1-2⟧）'), '效果（代替破壞）（規則 ）');
+	assert.equal(strip_marks('函式 () 沒有編號就不動'), '函式 () 沒有編號就不動');
+});
+
 test('strip_marks：去掉各種 ⟦…⟧ 編號', () => {
 	assert.equal(strip_marks('依據規則⟦R21-3⟧與⟦J900-2⟧，可以。'), '依據規則與，可以。');
 	assert.equal(strip_marks('沒有編號'), '沒有編號');
