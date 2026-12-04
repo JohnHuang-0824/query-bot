@@ -82,7 +82,7 @@ function save_answer(c, r, rule_paths) {
 	saved.push({
 		id: c.id, question: c.question, answer: r.answer, refused: r.refused, reason: r.reason,
 		rule_ids: r.rule_ids, rule_paths, ruling_fids: r.ruling_fids, quotes: r.quotes, dropped: r.dropped,
-		fabricated: r.fabricated, raw_answer: r.raw_answer,
+		fabricated: r.fabricated, raw_answer: r.raw_answer, recovered: r.recovered,
 	});
 	const settings = {
 		fetch: ALLOW_FETCH,

@@ -307,7 +307,7 @@ test('展開：目錄裡找不到的編號原樣保留、不炸', () => {
 
 import { answer_question } from '../ygo-answer.mjs';
 import { import_sections, toc_rows, get_section } from '../ygo-rules.mjs';
-import { resolve_id } from '../ygo-alias.mjs';
+import { resolve_id, find_names } from '../ygo-alias.mjs';
 import { LIST_TTL_MS } from '../ygo-ruling.mjs';
 import { get_card } from '../ygo-query.mjs';
 import { choice_table } from '../common_all.js';
@@ -336,7 +336,7 @@ const reply = (extra = {}) => ({
 });
 
 /** 用假模型跑一次。replies 依呼叫順序給；多呼叫一次就讓測試失敗。 */
-async function ask(t, replies, { relevance = false, ...opts } = {}) {
+async function ask(t, replies, { relevance = false, question = '測試問題', ...opts } = {}) {
 	t.mock.method(console, 'warn', () => {});
 	// 開發機的 .env 可能開著相關性檢查，測試自己決定開不開
 	const saved = process.env.ASK_RELEVANCE_CHECK;
@@ -354,7 +354,7 @@ async function ask(t, replies, { relevance = false, ...opts } = {}) {
 		const r = replies[calls.length - 1];
 		return r.error ? r : { text: typeof r === 'string' ? r : JSON.stringify(r) };
 	};
-	const result = await answer_question('測試問題', { allow_fetch: false, gen_fn, ...opts });
+	const result = await answer_question(question, { allow_fetch: false, gen_fn, ...opts });
 	return { r: result, calls };
 }
 
@@ -467,6 +467,37 @@ test('流程：回答被作廢時保留模型原本寫的內容，但不放進�
 	assert.equal(r.raw_answer, written);
 	assert.ok(!r.answer.includes(written));
 	assert.deepEqual([r.dropped.length, r.fabricated.length], [1, 0]);
+});
+
+/* ---- 問題原文裡的卡名 ---- */
+
+const ASH = 14558127;	// 灰流麗
+
+test('問題裡的卡名：完整寫出來的才認，兩個字的和術語不認', () => {
+	assert.deepEqual(find_names('大宇宙在場上適用中，我可以從手牌發動増殖するG嗎？').map(id => get_card(id).id), [30241314, 23434538]);
+	assert.deepEqual(find_names('發動被無效的融合素材，靈擺刻度怎麼看？'), []);
+	assert.deepEqual(find_names('灰流麗、灰流麗，還是灰流麗'), [ASH]);
+	assert.deepEqual(find_names(''), []);
+});
+
+test('流程：第一段沒給的卡從問題原文補上，排在第一段的卡後面', async t => {
+	const question = `${CARD.name}發動時，灰流麗可以把它無效嗎？`;
+	const { r, calls } = await ask(t, [select([LEAF.id], [CARD.name]), reply({ refused: true, cites: [] })], { question });
+	assert.deepEqual(r.recovered, ['灰流麗']);
+	assert.equal(r.cards.length, 2);
+	const prompt = calls[1].prompt;
+	assert.ok(prompt.indexOf(`[卡片 ${CARD.id}]`) > 0);
+	assert.ok(prompt.indexOf(`[卡片 ${CARD.id}]`) < prompt.indexOf(`[卡片 ${ASH}]`));
+});
+
+test('流程：第一段把卡名改寫成簡中時，原本的寫法照樣補得回來', async t => {
+	const { r } = await ask(t, [select([LEAF.id], ['灰流丽']), reply({ refused: true, cites: [] })], { question: '灰流麗可以發動嗎？' });
+	assert.deepEqual([r.unresolved, r.recovered], [['灰流丽'], ['灰流麗']]);
+});
+
+test('流程：指定第一段結果時不補卡，依據固定', async t => {
+	const { r } = await ask(t, [reply({ refused: true, cites: [] })], { force_sections: [LEAF.id], question: '灰流麗可以發動嗎？' });
+	assert.deepEqual([r.recovered, r.cards], [[], []]);
 });
 
 test('流程：相關性檢查開啟且引文被判不相關 → 拒答', async t => {

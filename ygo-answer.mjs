@@ -13,7 +13,7 @@
 
 import { generate, model_name } from './ygo-llm.mjs';
 import { build_toc, collect_sections, expand_stubs, get_section, toc_rows, corpus_state } from './ygo-rules.mjs';
-import { resolve_id, display_name } from './ygo-alias.mjs';
+import { resolve_id, display_name, find_names } from './ygo-alias.mjs';
 import { get_card } from './ygo-query.mjs';
 import { refresh_rulings, get_rulings, get_ruling, ensure_detail } from './ygo-ruling.mjs';
 
@@ -364,8 +364,9 @@ function find_hedges(text) {
  *   refused: boolean, answer: string, model: string,
  *   rule_ids: number[], ruling_fids: number[], card_ids: number[], cards: string[],
  *   error?: string, dropped?: string[], fabricated?: string[], unresolved?: string[],
- *   raw_answer?: string
+ *   recovered?: string[], raw_answer?: string
  * }>}
+ *   recovered：第一段沒給、從問題原文比對補上的卡。
  *   fabricated：dropped 裡指向沒送過的東西的那幾筆（見 verify_cites）。
  *   raw_answer：回答被程式作廢時模型原本寫的內容，只給評測與除錯看，
  *   ⚠️ 不可以顯示給使用者 —— 它就是沒通過檢查的那份。
@@ -420,14 +421,9 @@ export async function answer_question(question, opts = {}) {
 	//    使用者用別的譯名問（「太陽神之翼神龍-不死鳥」vs 官方「拉的翼神龍-不死鳥」）
 	//    就會遇到，所以記下來回傳，由指令層寫進日誌，才有地方知道該補哪些別名。
 	const unresolved = [];
-	for (const name of card_names) {
-		const id = resolve_id(name);
-		// 純數字會被 resolve_id 原樣當成卡號，卡表裡不一定有
-		const card = id === null ? null : get_card(id);
-		if (!card) {
-			unresolved.push(name);
-			continue;
-		}
+	const added = new Set();
+	const add_card = async (id, card) => {
+		added.add(card.id);
 		resolved.push(display_name(id));
 		const text = card.text?.description;
 		if (text && !card_ctx.some(c => c.id === card.id)) {
@@ -439,15 +435,41 @@ export async function answer_question(question, opts = {}) {
 		}
 		// 先行卡與剛發售的卡還沒有官方編號：卡文照附，只是沒有裁定可查。
 		if (!card.cid)
-			continue;
+			return;
 		if (allow_fetch)
 			await refresh_rulings(card.cid);
 		for (const r of get_rulings(card.cid).slice(0, MAX_RULINGS)) {
 			if (!rulings.some(x => x.fid === r.fid))
 				rulings.push(r);
 		}
+	};
+	for (const name of card_names) {
+		const id = resolve_id(name);
+		// 純數字會被 resolve_id 原樣當成卡號，卡表裡不一定有
+		const card = id === null ? null : get_card(id);
+		if (!card) {
+			unresolved.push(name);
+			continue;
+		}
+		await add_card(id, card);
+	}
+	// 第一段偶爾漏抓卡片，或把卡名改寫成解析不到的樣子（常見是改成簡中）。問題
+	// 原文裡完整寫出來的卡名補在後面 —— 排在第一段的卡之後，裁定名額不夠時先讓
+	// 第一段的。指定第一段結果的測試路徑不補，依據才固定。
+	const recovered = [];
+	if (!Array.isArray(opts.force_sections)) {
+		for (const id of find_names(question)) {
+			if (added.size >= MAX_CARDS)
+				break;
+			const card = get_card(id);
+			if (!card || added.has(card.id))
+				continue;
+			recovered.push(display_name(id));
+			await add_card(id, card);
+		}
 	}
 	base.unresolved = unresolved;
+	base.recovered = recovered;
 	// 只把要送進去的那幾條抓全文，其餘留標題就好 —— 每多一條就是一次請求。
 	// 手上的全文夠不夠新由 ensure_detail 判斷，夠新就不發請求。
 	for (const r of rulings.slice(0, MAX_RULINGS)) {
@@ -463,6 +485,7 @@ export async function answer_question(question, opts = {}) {
 	const debug = {
 		sections: rules.map(r => `${r.id}:${r.path}`),
 		cards: card_names.map(n => `${n}→${resolve_id(n) ?? '解析不到'}`),
+		...(recovered.length ? { recovered } : {}),
 		rulings: ruling_ctx.map(r => `${r.fid}${r.answer ? '' : '（沒全文）'}`),
 		card_texts: card_ctx.map(c => `${c.id}:${c.name}`),
 	};
@@ -578,7 +601,7 @@ export async function answer_question(question, opts = {}) {
 		refused, ...(refused ? { reason: 'model' } : {}),
 		// 模型有時會把 ⟦3⟧ 這種編號寫進回答文字，對使用者沒意義，去掉
 		answer: strip_marks(parsed.answer).trim(),
-		rule_ids, ruling_fids, card_ids, cards: resolved, debug, quotes, unresolved,
+		rule_ids, ruling_fids, card_ids, cards: resolved, debug, quotes, unresolved, recovered,
 		...(dropped.length ? { dropped, fabricated } : {}),
 		...(hedges.length ? { hedges } : {}),
 	};

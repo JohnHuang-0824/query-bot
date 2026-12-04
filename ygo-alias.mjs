@@ -193,6 +193,43 @@ export function resolve_id(input) {
 	return cands.length === 1 ? Number(cands[0].value) : null;
 }
 
+// find_names 的門檻。2 個字的卡名多半本身就是術語（融合、無效），4 個字會漏掉
+// 幽鬼兔、灰流麗；3 個字時在卡文與裁定語料上誤抓約 1～2%（2026-11-27 試算）。
+const MIN_MATCH = 3;
+const MAX_MATCH = 60;
+// 本身是卡名，但在文字裡幾乎一定是術語
+const NOT_IN_TEXT = new Set([normalize('靈擺刻度')]);
+// 先在標點斷開：normalize 會拿掉分隔符號，不斷開的話「魔法、陷阱」會黏成一串
+const BREAKS = /[，。、？！?!；：:\n\r「」『』（）()【】“”"]+/;
+
+/**
+ * 在一段文字裡找認得出的卡名與俗稱。只認完整寫出來的，不做模糊比對；
+ * 同一個位置取最長的那個，一個寫法指到多張卡時不認。
+ *
+ * @param {string} text
+ * @returns {number[]} 依出現順序，同一張卡只列一次
+ */
+export function find_names(text) {
+	const found = new Set();
+	for (const part of (text ?? '').split(BREAKS)) {
+		const s = normalize(part);
+		for (let i = 0; i < s.length;) {
+			let next = i + 1;
+			for (let len = Math.min(MAX_MATCH, s.length - i); len >= MIN_MATCH; len--) {
+				const key = s.slice(i, i + len);
+				const ids = index.get(key);
+				if (ids?.size === 1 && !NOT_IN_TEXT.has(key)) {
+					found.add([...ids][0]);
+					next = i + len;
+					break;
+				}
+			}
+			i = next;
+		}
+	}
+	return [...found];
+}
+
 /**
  * 卡片 id → 顯示用名稱。
  *

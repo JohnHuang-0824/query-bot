@@ -139,6 +139,11 @@ export async function execute(interaction) {
 	if (r.unresolved?.length)
 		console.warn(`[ask] 卡名解析不到 ${JSON.stringify(r.unresolved)}｜問題：${question}`);
 
+	// 第一段漏抓或改寫卡名、靠問題原文比對補回來的。用來看這件事多常發生，
+	// 以及有沒有補錯卡。
+	if (r.recovered?.length)
+		console.warn(`[ask] 從問題比對補上卡片 ${JSON.stringify(r.recovered)}｜問題：${question}`);
+
 	// 拒答也要留痕 —— 「查無足夠依據」有兩種成因（檢索沒選到 vs 依據
 	// 真的不涵蓋），而使用者看到的字一模一樣。只有依據清單分得出來。
 	if (r.refused)
