@@ -1,12 +1,18 @@
 /**
  * 同一題、同一批依據，比較兩個版本的作答（第二段）。在**開發機上**跑，會自己
- * 啟動開發容器：
+ * 啟動開發容器。兩種比法：
  *
+ *   比作答程式（ygo-answer.mjs 的兩個版本）：
  *   node eval/ab.mjs --new=ask-card-type --case=rules-007 \
  *     --sections=21,95,98,111,158,160 --cards=エンディミオン皇国,サイクロン --dry
  *
+ *   比規則匯入（同一份原始檔，兩個版本的解析各建一份語料；不動本機語料）：
+ *   node eval/ab.mjs --corpus=<原始檔的 docs 目錄> --new=rules-table-cleanup \
+ *     --case=rules-012 --sections=76,132,138,235,236,243 --cards=... --dry
+ *
  *   --new=      要比較的版本（分支或 commit）
  *   --old=      對照版本，預設 master
+ *   --corpus=   給了就是比規則匯入。目錄是規則文件解開後的 docs/（裡面是 .rst）
  *   --case=     rules-cases.json 的題號
  *   --sections= 固定送進第二段的規則章節編號（跳過第一段）
  *   --cards=    固定的卡名，逗號分隔
@@ -19,22 +25,28 @@
  * 每輪還交換先後，免得時段因素全落在同一邊。同一份提示詞本來就有時過有時
  * 不過，所以要兩邊一起跑、看次數，單次結果不能下結論。
  *
- * ⚠️ 只能比 ygo-answer.mjs 的差異：兩個版本共用工作目錄裡的其他模組。分支改了
- *    別的檔案（測試除外）會直接拒絕。
- * ⚠️ 章節編號會隨規則語料重新匯入而移動，跑之前看一下印出的章節名稱。
+ * ⚠️ 一次只能比一種差異。分支還改了別的檔案（測試除外）會直接拒絕。
+ * ⚠️ 章節編號會隨規則語料改版而移動，跑之前看一下印出的章節名稱。
  * ⚠️ 會載入卡表，不要跟 bot、測試、評測同時跑。
  *
  * 結果存在 db/eval-runs/ab/（不進版控；rescore.mjs 不會讀子目錄）。
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const AB_DIR = new URL('../db/eval-runs/ab/', import.meta.url);
 const SIDES = ['old', 'new'];
+// 暫時放在 AB_DIR 的副本，跑完刪掉
 const copy_of = side => new URL(`ygo-answer.${side}.mjs`, AB_DIR);
+const reader_of = side => new URL(`rules-read.${side}.mjs`, AB_DIR);
+const parser_of = side => new URL(`parser.${side}.mjs`, AB_DIR);
+const table_of = side => new URL(`rst-table.${side}.mjs`, AB_DIR);
+const corpus_of = side => new URL(`corpus.${side}.db`, AB_DIR);
+const PARSER_FILES = ['ygo-rules.mjs', 'ygo-rst-table.mjs'];
 
 const args = Object.fromEntries(process.argv.slice(2).map(a => {
 	const [key, ...value] = a.replace(/^--/, '').split('=');
@@ -48,19 +60,85 @@ function stop(message) {
 	process.exit(2);
 }
 
-/** 開發機這一側：取出兩個版本的 ygo-answer.mjs，再到容器裡跑。 */
+const git = (...a) => execFileSync('git', a, { cwd: ROOT, encoding: 'utf8' });
+
+/** 副本放在 db/eval-runs/ab/，匯入路徑改指回根目錄的模組（local 裡的另外指定） */
+function relocate(source, local = {}) {
+	const out = source.replace(/(from\s+)'\.\/([^']+)'/g,
+		(m, from, file) => `${from}'${local[file] ?? `../../../${file}`}'`);
+	// 丟例外而不是 stop()：要讓 finally 清掉副本
+	if (/from\s+'\.\/ygo-/.test(out))
+		throw new Error('匯入路徑沒改乾淨');
+	return out;
+}
+
+/** 比作答程式：兩邊各用自己版本的 ygo-answer.mjs，其他模組共用工作目錄。 */
+function prepare_code(ref) {
+	for (const side of SIDES)
+		writeFileSync(copy_of(side), relocate(git('show', `${ref[side]}:ygo-answer.mjs`)));
+}
+
+// 在開發機上跑：用指定的解析程式把原始檔建成一份語料
+const BUILD = `
+const [parser, docs] = process.argv.slice(1);
+const { readFileSync, readdirSync, statSync } = await import('node:fs');
+const { join } = await import('node:path');
+const { pathToFileURL } = await import('node:url');
+const { parse_rst, import_sections } = await import(pathToFileURL(parser));
+const walk = (dir, out = []) => {
+	for (const name of readdirSync(dir)) {
+		const p = join(dir, name);
+		if (statSync(p).isDirectory()) walk(p, out);
+		else if (name.endsWith('.rst')) out.push(p);
+	}
+	return out;
+};
+const sections = walk(docs).flatMap(f => parse_rst(readFileSync(f, 'utf8'), f.slice(docs.length + 1).replaceAll('\\\\', '/')));
+const state = import_sections(sections, { force: true });
+console.log(state.sections + ' 節／' + state.chars + ' 字');
+`;
+
+/** 比規則匯入：作答程式兩邊相同，各讀一份用自己版本解析出來的語料。 */
+function prepare_corpus(ref, docs) {
+	for (const side of SIDES) {
+		const files = git('ls-tree', '--name-only', ref[side], ...PARSER_FILES).split('\n').filter(Boolean);
+		writeFileSync(parser_of(side), relocate(git('show', `${ref[side]}:ygo-rules.mjs`),
+			{ 'ygo-rst-table.mjs': `./rst-table.${side}.mjs` }));
+		if (files.includes('ygo-rst-table.mjs'))
+			writeFileSync(table_of(side), relocate(git('show', `${ref[side]}:ygo-rst-table.mjs`)));
+		rmSync(corpus_of(side), { force: true });
+		const built = execFileSync(process.execPath, ['--input-type=module', '-e', BUILD, fileURLToPath(parser_of(side)), docs],
+			{ encoding: 'utf8', env: { ...process.env, YGO_RULES_DB: fileURLToPath(corpus_of(side)) } });
+		console.log(`${side} 語料：${built.trim()}`);
+
+		// 讀語料用工作目錄的 ygo-rules.mjs，只把資料庫位置換成剛建好的那份
+		const reader = readFileSync(new URL('../ygo-rules.mjs', import.meta.url), 'utf8')
+			.replace(/^const DB_PATH = .*$/m, `const DB_PATH = new URL('./corpus.${side}.db', import.meta.url).pathname;`);
+		if (!reader.includes(`corpus.${side}.db`))
+			throw new Error('ygo-rules.mjs 裡找不到 DB_PATH，沒辦法換語料');
+		writeFileSync(reader_of(side), relocate(reader));
+		writeFileSync(copy_of(side), relocate(readFileSync(new URL('../ygo-answer.mjs', import.meta.url), 'utf8'),
+			{ 'ygo-rules.mjs': `./rules-read.${side}.mjs` }));
+	}
+}
+
+/** 開發機這一側：準備兩邊的副本，再到容器裡跑。 */
 function host() {
 	if (typeof args.new !== 'string' || typeof args.case !== 'string' || !list('sections').length)
 		stop('要給 --new=、--case=、--sections=（說明見檔頭）');
-	const git = (...a) => execFileSync('git', a, { cwd: ROOT, encoding: 'utf8' });
+	const docs = typeof args.corpus === 'string' ? resolve(args.corpus) : null;
+	if (docs && !existsSync(docs))
+		stop(`找不到原始檔目錄：${docs}`);
+
 	const ref = { old: typeof args.old === 'string' ? args.old : 'master', new: args.new };
 	const base = git('merge-base', ref.old, ref.new).trim();
 	const changed = side => git('diff', '--name-only', base, ref[side]).split('\n').filter(Boolean);
-	const others = changed('new').filter(f => f !== 'ygo-answer.mjs' && !f.startsWith('test/'));
+	const compared = docs ? PARSER_FILES : ['ygo-answer.mjs'];
+	const others = changed('new').filter(f => !compared.includes(f) && !f.startsWith('test/'));
 	if (others.length)
 		stop(`${ref.new} 還改了別的檔案，這個比較不出來：${others.join('、')}`);
-	if (changed('old').includes('ygo-answer.mjs'))
-		stop(`${ref.old} 在分岔之後也改過 ygo-answer.mjs，先把 ${ref.new} 接到它後面再比`);
+	if (changed('old').some(f => compared.includes(f)))
+		stop(`${ref.old} 在分岔之後也改過 ${compared.join('、')}，先把 ${ref.new} 接到它後面再比`);
 
 	const hashes = SIDES.map(side => git('rev-parse', '--short', ref[side]).trim());
 	if (hashes[0] === hashes[1])
@@ -69,22 +147,20 @@ function host() {
 	mkdirSync(AB_DIR, { recursive: true });
 	let status;
 	try {
-		for (const side of SIDES) {
-			// 副本放在 db/eval-runs/ab/，匯入路徑改指回根目錄的模組
-			const source = git('show', `${ref[side]}:ygo-answer.mjs`).replace(/(from\s+)'\.\//g, "$1'../../../");
-			// 丟例外而不是 stop()：要讓下面的 finally 清掉副本
-			if (/from\s+'\.\//.test(source))
-				throw new Error('匯入路徑沒改乾淨');
-			writeFileSync(copy_of(side), source);
-		}
-		console.log(`old = ${ref.old}（${hashes[0]}）  new = ${ref.new}（${hashes[1]}）`);
+		console.log(`old = ${ref.old}（${hashes[0]}）  new = ${ref.new}（${hashes[1]}）${docs ? '  比規則匯入' : ''}`);
+		if (docs)
+			prepare_corpus(ref, docs);
+		else
+			prepare_code(ref);
 		status = spawnSync('docker', ['compose', '-f', 'docker-compose.dev.yml', 'run', '--rm', '--no-deps', '-T',
-			'-e', 'GEMINI_RPM=5', 'bot', 'node', 'eval/ab.mjs', ...process.argv.slice(2),
-			'--inside', `--hashes=${hashes.join(',')}`], { cwd: ROOT, stdio: 'inherit' }).status ?? 1;
+			'-e', 'GEMINI_RPM=5', 'bot', 'node', 'eval/ab.mjs', ...process.argv.slice(2).filter(a => !a.startsWith('--corpus=')),
+			...(docs ? ['--corpus'] : []), '--inside', `--hashes=${hashes.join(',')}`], { cwd: ROOT, stdio: 'inherit' }).status ?? 1;
 	}
 	finally {
-		for (const side of SIDES)
-			rmSync(copy_of(side), { force: true });
+		for (const side of SIDES) {
+			for (const of of [copy_of, reader_of, parser_of, table_of, corpus_of])
+				rmSync(of(side), { force: true });
+		}
 	}
 	process.exit(status);
 }
@@ -99,19 +175,27 @@ async function inside() {
 		stop(`rules-cases.json 沒有 ${args.case}`);
 
 	const version = {};
-	for (const side of SIDES)
+	const rules = {};
+	for (const side of SIDES) {
 		version[side] = await import(copy_of(side).href);
+		rules[side] = await import(args.corpus ? reader_of(side).href : new URL('../ygo-rules.mjs', import.meta.url).href);
+	}
 	const { generate } = await import('../ygo-llm.mjs');
-	const { get_section } = await import('../ygo-rules.mjs');
 	const { score_answer } = await import('./score.mjs');
 	const { halt_reason } = await import('./halt.mjs');
 
 	const sections = list('sections').map(Number);
-	const missing = sections.filter(id => !get_section(id));
+	const missing = sections.filter(id => SIDES.some(side => !rules[side].get_section(id)));
 	if (missing.length)
 		stop(`沒有這些章節：${missing.join(',')}`);
+	const moved = sections.filter(id => rules.old.get_section(id).path !== rules.new.get_section(id).path);
+	if (moved.length)
+		stop(`這些編號在兩份語料裡是不同章節：${moved.join(',')}`);
 	console.log(`${c.id}：${c.question}`);
-	console.log(`固定章節：${sections.map(id => `${id} ${get_section(id).path}`).join('｜')}`);
+	console.log(`固定章節：${sections.map(id => {
+		const [a, b] = SIDES.map(side => rules[side].get_section(id));
+		return `${id} ${a.path}${a.chars === b.chars ? '' : `（${a.chars}→${b.chars} 字）`}`;
+	}).join('｜')}`);
 	console.log(`固定卡名：${list('cards').join('、') || '無'}  各跑 ${runs} 次${args.dry ? '（假模型，不花額度）' : `（共 ${runs * 2} 次呼叫）`}\n`);
 
 	// 假模型只用來確認流程走得通：兩邊都回同一份引用規則的答案
@@ -120,32 +204,32 @@ async function inside() {
 		? { error: failure }
 		: { text: JSON.stringify({ refused: false, answer: '不能適用，尚未適用。', cites: [{ type: 'rule', id: sections[0], sents: [`R${sections[0]}-1`] }] }) };
 	const settings = {
-		case: c.id, sections, cards: list('cards'), hashes: list('hashes'),
-		gemini_model: process.env.GEMINI_MODEL || null,
+		case: c.id, compare: args.corpus ? '規則匯入' : '作答程式', sections, cards: list('cards'),
+		hashes: list('hashes'), gemini_model: process.env.GEMINI_MODEL || null,
 	};
 	const file = new URL(`${c.id}-${new Date().toISOString().replace(/[:.]/g, '-')}.json`, AB_DIR);
 	const results = [];
+	const prompts = {};
 	// 每日配額用完或模型過載就停（見 halt.mjs）
 	let halted = null;
 
 	for (let run = 1; run <= runs && !halted; run++) {
 		// 單數輪 old 先、雙數輪 new 先
 		for (const side of run % 2 ? SIDES : [...SIDES].reverse()) {
-			let has_kind = null;
 			const r = await version[side].answer_question(c.question, {
 				allow_fetch: false, wait_for_slot: true, force_sections: sections, force_cards: list('cards'),
 				gen_fn: async (prompt, opts) => {
-					has_kind = prompt.includes('卡片種類：');
+					prompts[side] = prompt;
 					return args.dry ? fake : generate(prompt, opts);
 				},
 			});
-			const record = { run, side, has_kind, rulings_sent: r.debug?.rulings, ...(r.error ? { error: r.error } : {}) };
+			const record = { run, side, prompt_chars: prompts[side]?.length, rulings_sent: r.debug?.rulings, ...(r.error ? { error: r.error } : {}) };
 			if (r.error) {
 				record.outcome = '呼叫失敗';
 				halted = halt_reason(r.error);
 			}
 			else {
-				const rule_paths = r.rule_ids.map(id => get_section(id)?.path ?? '');
+				const rule_paths = r.rule_ids.map(id => rules[side].get_section(id)?.path ?? '');
 				const bad = score_answer(c, r, rule_paths);
 				Object.assign(record, {
 					outcome: !bad.length ? '通過' : r.refused ? '拒答' : '沒通過',
@@ -157,7 +241,7 @@ async function inside() {
 			results.push(record);
 			if (!args.dry)
 				writeFileSync(file, JSON.stringify({ settings, results }, null, '\t'));
-			console.log(`第 ${run} 輪 ${side}（${has_kind ? '有' : '無'}卡片種類）：${record.outcome}${r.error ? `  ${r.error}` : ''}`);
+			console.log(`第 ${run} 輪 ${side}（提示詞 ${record.prompt_chars ?? '—'} 字）：${record.outcome}${r.error ? `  ${r.error}` : ''}`);
 			if (!r.error) {
 				console.log(`  ${r.answer.replace(/\s+/g, ' ')}`);
 				if (r.raw_answer)
@@ -175,10 +259,10 @@ async function inside() {
 		const mine = results.filter(x => x.side === side);
 		const counts = ['通過', '拒答', '沒通過', '呼叫失敗'].map(o => `${o} ${mine.filter(x => x.outcome === o).length}`);
 		console.log(`${side}：${counts.join('、')}`);
-		// 副本拿錯版本的話整個比較就沒意義了，直接檢查送出去的提示詞
-		if (mine.some(x => x.has_kind !== (side === 'new')))
-			console.log(`⚠️ ${side} 送出的提示詞${side === 'new' ? '沒有' : '帶了'}卡片種類 —— 如果要比的不是這個差異可以忽略`);
 	}
+	// 副本或語料拿錯的話整個比較就沒意義了，直接比送出去的提示詞
+	if (prompts.old !== undefined && prompts.old === prompts.new)
+		console.log('⚠️ 兩邊送出的提示詞一模一樣 —— 要比的差異沒有進到這一題，結果只是模型的隨機性');
 	if (halted)
 		console.log(`⚠️ ${halted}，沒跑完。兩邊次數可能不一樣，比較時要看清楚。`);
 	console.log(args.dry ? '假跑，沒有寫結果檔' : `存在 db/eval-runs/ab/${file.pathname.split('/').pop()}`);
