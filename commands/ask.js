@@ -69,6 +69,13 @@ function source_lines(r) {
 	return out;
 }
 
+// 畫面和日誌寫實際回應的版本：設定的名稱可能早就被供應者轉到別的模型。對方
+// 都沒回報時才寫設定的名稱。
+function shown_model(r) {
+	const { select, answer } = r.model_versions ?? {};
+	return [...new Set([select, answer].filter(Boolean))].join(' → ') || r.model;
+}
+
 export async function execute(interaction) {
 	// ⚠️ defer 一定在任何 I/O 之前。這條路要 20-35 秒，沒 defer 必死。
 	await interaction.deferReply();
@@ -112,7 +119,7 @@ export async function execute(interaction) {
 		head,
 		r.answer,
 		sources.length ? `\n**出處**\n${sources.join('\n')}` : '',
-		`-# 非官方裁定，僅供參考｜規則出自 OCG Rule，裁定出自 Konami 官方資料庫｜${r.model}`,
+		`-# 非官方裁定，僅供參考｜規則出自 OCG Rule，裁定出自 Konami 官方資料庫｜${shown_model(r)}`,
 	].filter(Boolean).join('\n');
 
 	const rows = [];
@@ -147,5 +154,5 @@ export async function execute(interaction) {
 	// 拒答也要留痕 —— 「查無足夠依據」有兩種成因（檢索沒選到 vs 依據
 	// 真的不涵蓋），而使用者看到的字一模一樣。只有依據清單分得出來。
 	if (r.refused)
-		console.warn(`[ask] 拒答｜問題：${question}｜依據：${JSON.stringify(r.debug ?? {})}`);
+		console.warn(`[ask] 拒答｜問題：${question}｜模型：${shown_model(r)}｜思考：${JSON.stringify(r.thought_tokens ?? {})}｜依據：${JSON.stringify(r.debug ?? {})}`);
 }

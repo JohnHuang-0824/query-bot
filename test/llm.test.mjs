@@ -4,7 +4,7 @@
 
 // ⚠️ 一定要是第一個 import：下面兩個模組載入時就讀環境變數、開資料庫。
 //    金鑰換成假的，.env 裡真的那把不會被讀到；本機節流上限一併清掉。
-import 'data:text/javascript,Object.assign(process.env, { YGO_RULING_DB: ":memory:", GEMINI_API_KEY: "test-key", ANTHROPIC_API_KEY: "test-key", GEMINI_RPM: "", GEMINI_RPD: "", CLAUDE_RPM: "", CLAUDE_RPD: "" });';
+import 'data:text/javascript,Object.assign(process.env, { YGO_RULING_DB: ":memory:", GEMINI_API_KEY: "test-key", ANTHROPIC_API_KEY: "test-key", GEMINI_RPM: "", GEMINI_RPD: "", CLAUDE_RPM: "", CLAUDE_RPD: "", GEMINI_MODEL: "gemini-2.5-flash", GEMINI_THINKING_SELECT: "", GEMINI_THINKING_ANSWER: "" });';
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -108,6 +108,59 @@ test('Gemini：每分鐘 429 照對方給的秒數等，然後重試成功', asy
 	const calls = fake_api(t, limited, () => providers[0].ok());
 	assert.deepEqual(await gemini.generate('問題'), { text: '好' });
 	assert.equal(calls.length, 2);
+});
+
+/* ---- 新舊世代的參數寫法 ---- */
+
+/** 送一次、回傳送出去的 generationConfig */
+async function sent_config(t, api, opts) {
+	const calls = fake_api(t, providers[0].ok);
+	await api.generate('問題', opts);
+	return JSON.parse(calls[0].body).generationConfig;
+}
+const asked = { stage: 'answer', json: true, max_tokens: 8192, thinking_budget: 2048, temperature: 0 };
+// 模型名稱在模組載入時就讀進去，要另一個名稱就得再載一份
+async function gemini_as(model, tag) {
+	const saved = process.env.GEMINI_MODEL;
+	process.env.GEMINI_MODEL = model;
+	try {
+		return await import(`../ygo-gemini.mjs?${tag}`);
+	}
+	finally {
+		process.env.GEMINI_MODEL = saved;
+	}
+}
+
+test('Gemini 2.x：照送 temperature 與 thinkingBudget', async t => {
+	assert.deepEqual(await sent_config(t, gemini, asked), {
+		temperature: 0, maxOutputTokens: 8192, thinkingConfig: { thinkingBudget: 2048 }, responseMimeType: 'application/json',
+	});
+});
+
+test('Gemini 3.x：不送 temperature，改送 thinkingLevel，輸出上限多留思考的份', async t => {
+	t.mock.method(console, 'warn', () => {});
+	const next = await gemini_as('gemini-3.8-flash', 'next');
+	assert.deepEqual(await sent_config(t, next, asked), {
+		maxOutputTokens: 16384, thinkingConfig: { thinkingLevel: 'medium' }, responseMimeType: 'application/json',
+	});
+	assert.deepEqual((await sent_config(t, next, { ...asked, stage: 'select' })).thinkingConfig, { thinkingLevel: 'low' });
+});
+
+test('Gemini 3.x：思考強度可以用環境變數蓋掉', async t => {
+	process.env.GEMINI_THINKING_ANSWER = 'high';
+	t.after(() => process.env.GEMINI_THINKING_ANSWER = '');
+	const next = await gemini_as('gemini-3.8-flash', 'high');
+	assert.deepEqual((await sent_config(t, next, asked)).thinkingConfig, { thinkingLevel: 'high' });
+});
+
+test('Gemini：回報思考用量；沒有思考記成 0；版本跟設定不同只提醒一次', async t => {
+	const warn = t.mock.method(console, 'warn', () => {});
+	const usage = thoughts => () => providers[0].ok({ modelVersion: '別的版本', usageMetadata: { totalTokenCount: 9, ...thoughts } });
+	fake_api(t, usage({ thoughtsTokenCount: 321 }), usage({}));
+	assert.deepEqual(await gemini.generate('問題'), { text: '好', model_version: '別的版本', thought_tokens: 321 });
+	assert.equal((await gemini.generate('問題')).thought_tokens, 0);
+	assert.equal(warn.mock.callCount(), 1);
+	assert.match(warn.mock.calls[0].arguments[0], /設定的是 gemini-2\.5-flash，實際回應的是 別的版本/);
 });
 
 // ⚠️ 每日配額用完會記下來、當天不再送請求，所以這條放最後。

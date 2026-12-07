@@ -216,18 +216,19 @@ async function inside() {
 	for (let run = 1; run <= runs && !halted; run++) {
 		// 單數輪 old 先、雙數輪 new 先
 		for (const side of run % 2 ? SIDES : [...SIDES].reverse()) {
-			// 在這裡記版本：被比較的舊版程式不一定會回傳
-			let model_version;
+			// 在這裡記版本與思考用量：被比較的舊版程式不一定會回傳
+			let model_version, thought_tokens;
 			const r = await version[side].answer_question(c.question, {
 				allow_fetch: false, wait_for_slot: true, force_sections: sections, force_cards: list('cards'),
 				gen_fn: async (prompt, opts) => {
 					prompts[side] = prompt;
 					const res = args.dry ? fake : await generate(prompt, opts);
 					model_version = res.model_version;
+					thought_tokens = res.thought_tokens;
 					return res;
 				},
 			});
-			const record = { run, side, prompt_chars: prompts[side]?.length, rulings_sent: r.debug?.rulings, model_version, ...(r.error ? { error: r.error } : {}) };
+			const record = { run, side, prompt_chars: prompts[side]?.length, rulings_sent: r.debug?.rulings, model_version, thought_tokens, ...(r.error ? { error: r.error } : {}) };
 			if (r.error) {
 				record.outcome = '呼叫失敗';
 				halted = halt_reason(r.error);
@@ -245,7 +246,7 @@ async function inside() {
 			results.push(record);
 			if (!args.dry)
 				writeFileSync(file, JSON.stringify({ settings, results }, null, '\t'));
-			console.log(`第 ${run} 輪 ${side}（提示詞 ${record.prompt_chars ?? '—'} 字）：${record.outcome}${r.error ? `  ${r.error}` : ''}`);
+			console.log(`第 ${run} 輪 ${side}（提示詞 ${record.prompt_chars ?? '—'} 字${thought_tokens === undefined ? '' : `、思考 ${thought_tokens} token`}）：${record.outcome}${r.error ? `  ${r.error}` : ''}`);
 			if (!r.error) {
 				console.log(`  ${r.answer.replace(/\s+/g, ' ')}`);
 				if (r.raw_answer)

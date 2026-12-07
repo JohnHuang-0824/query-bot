@@ -148,7 +148,7 @@ export async function generate(prompt, opts = {}) {
 		errors++;
 		return { error: `空回應（done_reason=${final?.done_reason ?? '未知'}）`, meta };
 	}
-	return { text, meta };
+	return { text, meta, ...(final?.model ? { model_version: `ollama:${final.model}` } : {}) };
 }
 
 export function model_name() {

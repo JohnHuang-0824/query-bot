@@ -83,11 +83,14 @@ function save_answer(c, r, rule_paths) {
 		id: c.id, question: c.question, answer: r.answer, refused: r.refused, reason: r.reason,
 		rule_ids: r.rule_ids, rule_paths, ruling_fids: r.ruling_fids, quotes: r.quotes, dropped: r.dropped,
 		fabricated: r.fabricated, raw_answer: r.raw_answer, recovered: r.recovered, model_versions: r.model_versions,
+		thought_tokens: r.thought_tokens,
 	});
 	const settings = {
 		fetch: ALLOW_FETCH,
 		relevance_check: process.env.ASK_RELEVANCE_CHECK === '1',
 		gemini_model: process.env.GEMINI_MODEL || null,
+		// 只有 3.x 以後的模型名稱會用到，null = 程式預設
+		gemini_thinking: { select: process.env.GEMINI_THINKING_SELECT || null, answer: process.env.GEMINI_THINKING_ANSWER || null },
 	};
 	// 存檔失敗不能讓這題變成紅燈，結尾再講
 	try {
@@ -334,6 +337,9 @@ if (answers.length) {
 		if (a.r.raw_answer)
 			console.log(`  被作廢的原始回答  ${a.r.raw_answer.split(String.fromCharCode(10)).join(' ')}`);
 		console.log(`  引用 規則[${a.r.rule_ids.join(',') || '無'}] 裁定[${a.r.ruling_fids.join(',') || '無'}] 拒答=${a.r.refused}${a.r.reason ? `（${REASON_TEXT[a.r.reason] ?? a.r.reason}）` : ''}`);
+		const thought = a.r.thought_tokens ?? {};
+		if (Object.keys(thought).length)
+			console.log(`  思考用量 選章 ${thought.select ?? '—'}、作答 ${thought.answer ?? '—'} token`);
 		// 程式取回的實際引文：引文是真的，但它支不支持結論要靠人對照 gold 判斷。
 		// 拒答時（相關性檢查擋下）這裡也會有，正好看它擋掉的是什麼。
 		const label = { rule: '規則', ruling: '裁定', card: '卡片' };

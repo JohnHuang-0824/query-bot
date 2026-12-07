@@ -35,7 +35,10 @@ services:
       # ⚠️ 預設值一度寫成 gemini-3-flash —— **那個名字不存在**（是
       #    gemini-3-flash-preview）。.env 沒設 GEMINI_MODEL 的話，Pi 上
       #    每一次 /ask 都會 404，而症狀是「機器人壞了」不是「模型名錯了」。
-      GEMINI_MODEL:   ${GEMINI_MODEL:-gemini-2.5-flash}
+      GEMINI_MODEL:   ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      # 3.x 以後模型的思考強度，留空 = 程式預設（見 .env.example）。
+      GEMINI_THINKING_SELECT:  ${GEMINI_THINKING_SELECT:-}
+      GEMINI_THINKING_ANSWER:  ${GEMINI_THINKING_ANSWER:-}
 
       # 速率上限。⚠️ 以 429 回應裡的 quotaValue 為準，不要照文件填 ——
       # 2026-09-16 實測免費層是每天 20 次（文件寫 1500）。一題兩次呼叫，

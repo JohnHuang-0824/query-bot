@@ -225,7 +225,7 @@ export function verify_cites(cites, { sent_map, evidence }) {
 				verdict = 'short';
 			else {
 				const picks = new Map();
-				let texts = 0;
+				let rule_sents = 0;
 				for (const t of toks) {
 					const m = /^(?:([RJC])(\d+)-)?(\d+)$/.exec(t);
 					const type = m ? (m[1] ? KIND[m[1]] : c.type) : null;
@@ -240,14 +240,14 @@ export function verify_cites(cites, { sent_map, evidence }) {
 					if (!picks.has(key))
 						picks.set(key, { type, id, idx: new Set() });
 					picks.get(key).idx.add(i);
-					if (type !== 'card')
-						texts++;
+					if (type === 'rule')
+						rule_sents++;
 				}
 				// 先確認每一句都存在再看句數 —— 超過上限而且有不存在的編號，算編造。
-				// ⚠️ 上限只管規則與裁定（防止整節整節引用來湊依據）。卡片文字本來就短，要證明
-				//    「這張卡沒有某種效果」得把整張卡引完 —— refuse-003 兩次答對，都因為引了 6 句
-				//    被作廢。
-				if (verdict === 'ok' && texts > MAX_SENTS)
+				// ⚠️ 上限只管規則（防止整節整節引用來湊依據）。卡片文字和裁定本來就短，
+				//    常常要整條引完 —— refuse-003 兩次答對，因為引了整張卡 6 句被作廢；
+				//    rules-001 答對，因為引了整條裁定 6 句被作廢。
+				if (verdict === 'ok' && rule_sents > MAX_SENTS)
 					verdict = 'too_many';
 				if (verdict === 'ok') {
 					for (const { type, id, idx } of picks.values()) {
@@ -265,7 +265,7 @@ export function verify_cites(cites, { sent_map, evidence }) {
 		if (verdict !== 'ok') {
 			const why = {
 				short: '沒附句子編號或引文太短',
-				too_many: `規則與裁定超過 ${MAX_SENTS} 句`,
+				too_many: `規則超過 ${MAX_SENTS} 句`,
 				missing: '句子編號不存在或引文找不到',
 			}[verdict];
 			out.bad_quotes.push(`${c.type}:${n}（${why}）`);
@@ -418,9 +418,11 @@ export function pick_rulings(lists, limit) {
  *   refused: boolean, answer: string, model: string,
  *   rule_ids: number[], ruling_fids: number[], card_ids: number[], cards: string[],
  *   error?: string, dropped?: string[], fabricated?: string[], unresolved?: string[],
- *   recovered?: string[], raw_answer?: string, model_versions?: { select?: string, answer?: string }
+ *   recovered?: string[], raw_answer?: string, model_versions?: { select?: string, answer?: string },
+ *   thought_tokens?: { select?: number, answer?: number }
  * }>}
  *   model_versions：兩段各自由對方回報、實際跑的模型版本（供應者沒回報就沒有）。
+ *   thought_tokens：兩段各自的思考用量（目前只有 Gemini 回報）。
  *   recovered：第一段沒給、從問題原文比對補上的卡。
  *   fabricated：dropped 裡指向沒送過的東西的那幾筆（見 verify_cites）。
  *   raw_answer：回答被程式作廢時模型原本寫的內容，只給評測與除錯看，
@@ -430,15 +432,18 @@ export async function answer_question(question, opts = {}) {
 	const allow_fetch = opts.allow_fetch ?? true;
 	// 順手記下對方回報的版本：同一個模型名稱背後換了版，評測結果會變卻找不到原因。
 	const model_versions = {};
+	const thought_tokens = {};
 	const gen_fn = async (prompt, options) => {
 		const res = await (opts.gen_fn ?? generate)(prompt, options);
 		if (res.model_version)
 			model_versions[options.stage] = res.model_version;
+		if (res.thought_tokens !== undefined)
+			thought_tokens[options.stage] = res.thought_tokens;
 		return res;
 	};
 	// 批次評測時傳 wait_for_slot，讓節流變成等待而不是失敗
 	const gen = { wait_for_slot: opts.wait_for_slot === true };
-	const base = { model: model_name(), rule_ids: [], ruling_fids: [], cards: [], model_versions };
+	const base = { model: model_name(), rule_ids: [], ruling_fids: [], cards: [], model_versions, thought_tokens };
 
 	if (!corpus_state().sections)
 		return { ...base, refused: true, answer: '規則語料還沒匯入，無法作答。', error: '語料為空' };
@@ -451,6 +456,8 @@ export async function answer_question(question, opts = {}) {
 	//    選章只是從目錄挑編號，用不著長篇推理。
 	// temperature 0：檢索不需要創意，需要的是同一題每次挑到同一批章節。
 	// 0.2 的浮動已經造成 dev 與 Pi 對同一題給出相反的結果。
+	// ⚠️ 只對 2.x 有效。之後的 Gemini 停用了 temperature（見 ygo-gemini.mjs），
+	//    同一題的結果會浮動，評測要重複幾次才算數。
 	// 測試用：opts.force_sections／force_cards 直接指定第一段的結果，跳過第一段的模型呼叫。
 	// 用來把「第二段模型的品質」和「第一段選章節的隨機性」分開 —— 兩者疊在一起時，
 	// 拒答分不出是章節沒選到還是作答模型不行。正式路徑不會傳這兩個。
@@ -667,7 +674,7 @@ export async function answer_question(question, opts = {}) {
 		refused, ...(refused ? { reason: 'model', raw_answer: strip_marks(parsed.answer).trim() } : {}),
 		// 模型有時會把 ⟦3⟧ 這種編號寫進回答文字，對使用者沒意義，去掉
 		answer: refused ? refusal_answer() : strip_marks(parsed.answer).trim(),
-		rule_ids, ruling_fids, card_ids, cards: resolved, debug, quotes, unresolved, recovered, model_versions,
+		rule_ids, ruling_fids, card_ids, cards: resolved, debug, quotes, unresolved, recovered, model_versions, thought_tokens,
 		...(dropped.length ? { dropped, fabricated } : {}),
 		...(hedges.length ? { hedges } : {}),
 	};

@@ -125,7 +125,7 @@ test('句號超出範圍、為 0、不是編號 → 作廢', () => {
 	}
 });
 
-test('沒有 sents 的內容、或超過 5 句 → 作廢，但不算編造', () => {
+test('沒有 sents 的內容、或規則超過 5 句 → 作廢，但不算編造', () => {
 	const empty = verify([{ type: 'rule', id: 21, sents: [] }]);
 	assert.equal(empty.bad_quotes.length, 1);
 	assert.deepEqual(empty.fabricated, []);
@@ -135,7 +135,7 @@ test('沒有 sents 的內容、或超過 5 句 → 作廢，但不算編造', ()
 	assert.deepEqual([many.dropped.length, many.fabricated.length, many.quotes.length], [1, 0, 0]);
 });
 
-test('句數上限只管規則與裁定：卡片文字整張引完沒問題', () => {
+test('句數上限只管規則：卡片文字和裁定整條引完沒問題', () => {
 	// 卡片 555 只有兩句，這裡另外用一張 8 句的卡
 	const long_card = Array.from({ length: 8 }, (_, i) => `第 ${i + 1} 句卡片文字內容在這裡。`);
 	const many = { sent_map: { ...ctx().sent_map, card: new Map([[777, long_card]]) }, evidence: ctx().evidence };
@@ -146,7 +146,13 @@ test('句數上限只管規則與裁定：卡片文字整張引完沒問題', ()
 	assert.deepEqual(verify_cites([{ type: 'rule', id: 21, sents: ['R21-1', 'R21-2', 'R21-3', 'R21-4', 'R22-1', ...all_card] }], many).bad_quotes.length, 0);
 	// 6 句規則加上卡片：規則超過了，照樣作廢
 	const six_rules = ['R21-1', 'R21-2', 'R21-3', 'R21-4', 'R22-1', 'R22-2', ...all_card];
-	assert.match(verify_cites([{ type: 'rule', id: 21, sents: six_rules }], many).bad_quotes[0], /規則與裁定超過 5 句/);
+	assert.match(verify_cites([{ type: 'rule', id: 21, sents: six_rules }], many).bad_quotes[0], /規則超過 5 句/);
+	// 裁定也是整條引完沒問題，混著 5 句規則仍然過
+	const long_ruling = Array.from({ length: 8 }, (_, i) => `第 ${i + 1} 句裁定內容在這裡。`);
+	const with_ruling = { sent_map: { ...many.sent_map, ruling: new Map([[800, long_ruling]]) }, evidence: ctx().evidence };
+	const all_ruling = long_ruling.map((_, i) => `J800-${i + 1}`);
+	const q = verify_cites([{ type: 'ruling', id: 800, sents: [...all_ruling, 'R21-1', 'R21-2', 'R21-3', 'R21-4', 'R22-1'] }], with_ruling);
+	assert.deepEqual([q.bad_quotes, q.ruling_fids, q.quotes[0].quote.split('\n').length], [[], [800], 8]);
 });
 
 test('指向沒送過的東西算編造；超過 5 句裡混了不存在的句號也算', () => {
@@ -507,14 +513,15 @@ test('流程：第一張卡裁定很多時，共同裁定和第二張卡的裁�
 	assert.deepEqual(r.debug.rulings, ['300', '307', '401', '306', '305', '304']);
 });
 
-test('流程：對方回報的模型版本跟著回傳，回答被作廢時也在', async () => {
+test('流程：對方回報的模型版本和思考用量跟著回傳，回答被作廢時也在', async () => {
 	const replies = [
-		{ text: JSON.stringify(select()), model_version: '版本甲' },
-		{ text: JSON.stringify(reply({ cites: [] })), model_version: '版本乙' },
+		{ text: JSON.stringify(select()), model_version: '版本甲', thought_tokens: 0 },
+		{ text: JSON.stringify(reply({ cites: [] })), model_version: '版本乙', thought_tokens: 321 },
 	];
 	const r = await answer_question('測試問題', { allow_fetch: false, gen_fn: async () => replies.shift() });
 	assert.equal(r.reason, 'no_cite');
 	assert.deepEqual(r.model_versions, { select: '版本甲', answer: '版本乙' });
+	assert.deepEqual(r.thought_tokens, { select: 0, answer: 321 });
 });
 
 test('流程：卡表裡沒有的卡號算解析不到', async t => {
@@ -666,6 +673,15 @@ test('指令：模型呼叫失敗的那次不算每日次數', async t => {
 	assert.match(reply, /目前無法查詢/);
 	assert.match(reply, /不計入你今天的提問次數/);
 	assert.equal(used, 0);
+});
+
+test('指令：回覆下方寫對方回報的模型版本，不是設定的名稱', async t => {
+	const body = JSON.stringify({
+		candidates: [{ content: { parts: [{ text: '{"sections":[],"cards":[]}' }] }, finishReason: 'STOP' }],
+		modelVersion: '實際回應的版本',
+	});
+	const { reply } = await run_command(t, 'cmd-version', () => new Response(body));
+	assert.match(reply, /｜實際回應的版本$/);
 });
 
 test('指令：拒答是正常回覆，照算次數', async t => {

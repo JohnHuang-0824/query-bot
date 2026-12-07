@@ -16,8 +16,25 @@ import { blocked_reason, wait_ms, record, stats, quota_day, next_quota_reset } f
 
 // GEMINI_BASE_URL 只給測試用（指到本機假伺服器驗證重試邏輯），正式環境不要設。
 const BASE = process.env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/models';
-const MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+const MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 const KEY = process.env.GEMINI_API_KEY;
+
+// 2.x 以前用 thinkingBudget 加 temperature；之後的世代改用 thinkingLevel，
+// temperature 已停用（官方文件：3.5-flash-lite 起送了會被忽略，之後會回 400）。
+// ⚠️ 這裡看的是**設定的名稱**。Google 會把停用的名稱轉到新模型（2026-12-01 起
+//    gemini-2.5-flash → gemini-3.5-flash-lite），那時送的仍是舊寫法 —— 要換
+//    寫法就把 GEMINI_MODEL 寫成新模型的名稱。
+const LEGACY = /^gemini-[12]\./.test(MODEL);
+// 新寫法的思考強度：選章只是從目錄挑編號用 low，作答用 medium。比較強度時用
+// 環境變數蓋掉。
+const THINKING_LEVEL = {
+	select: process.env.GEMINI_THINKING_SELECT || 'low',
+	answer: process.env.GEMINI_THINKING_ANSWER || 'medium',
+};
+// thinkingLevel 不是 token 上限，而思考又算在 maxOutputTokens 裡，多留這麼多。
+const THINKING_HEADROOM = 8192;
+// 已經提醒過「實際回應的不是設定的模型」的版本
+const warned_versions = new Set();
 
 /**
  * ⚠️ **不要相信文件上的數字，要相信 429 回應裡的數字。**
@@ -150,11 +167,14 @@ function parse_429(text) {
  * 呼叫 Gemini。
  *
  * @param {string} prompt
- * @param {{ json?: boolean, max_tokens?: number, temperature?: number }} opts
- * @returns {Promise<{ text: string, model_version?: string } | { error: string }>}
+ * @param {{ stage?: 'select'|'answer', json?: boolean, max_tokens?: number,
+ *           temperature?: number, thinking_budget?: number }} opts
+ *   temperature 與 thinking_budget 只在 2.x 照送，之後的世代見上面 LEGACY。
+ * @returns {Promise<{ text: string, model_version?: string, thought_tokens?: number } | { error: string }>}
  *   ⚠️ 失敗回的是 `{error}` 而不是丟例外 —— 呼叫端幾乎都要走降級路徑，
  *      用回傳值表達比 try/catch 清楚。
  *   model_version：對方回報實際跑的版本（回應的 modelVersion）。
+ *   thought_tokens：這次思考用掉的 token（0 = 沒有思考）。
  */
 export async function generate(prompt, opts = {}) {
 	if (!KEY)
@@ -184,20 +204,25 @@ export async function generate(prompt, opts = {}) {
 	if (blocked)
 		return { error: `節流：${blocked}` };
 
+	// ⚠️ 2.5 起的 Flash 是思考型模型，**思考用掉的 token 也算在
+	//    maxOutputTokens 裡**。純檢索那種不需要推理的任務要把它關掉
+	//    （thinkingBudget: 0），否則額度全被推理吃光、輸出被截斷，
+	//    而截斷的 JSON 解析失敗之後看起來像「查無結果」。
+	const max_tokens = opts.max_tokens ?? 2048;
+	const thinks = opts.thinking_budget !== undefined;
+	const tuning = LEGACY
+		? {
+			temperature: opts.temperature ?? 0.2,
+			maxOutputTokens: max_tokens,
+			...(thinks ? { thinkingConfig: { thinkingBudget: opts.thinking_budget } } : {}),
+		}
+		: {
+			maxOutputTokens: max_tokens + (thinks ? THINKING_HEADROOM : 0),
+			...(thinks ? { thinkingConfig: { thinkingLevel: THINKING_LEVEL[opts.stage] ?? THINKING_LEVEL.answer } } : {}),
+		};
 	const body = {
 		contents: [{ parts: [{ text: prompt }] }],
-		generationConfig: {
-			temperature: opts.temperature ?? 0.2,
-			maxOutputTokens: opts.max_tokens ?? 2048,
-			// ⚠️ 2.5 起的 Flash 是思考型模型，**思考用掉的 token 也算在
-			//    maxOutputTokens 裡**。純檢索那種不需要推理的任務要把它關掉
-			//    （thinkingBudget: 0），否則額度全被推理吃光、輸出被截斷，
-			//    而截斷的 JSON 解析失敗之後看起來像「查無結果」。
-			...(opts.thinking_budget !== undefined
-				? { thinkingConfig: { thinkingBudget: opts.thinking_budget } }
-				: {}),
-			...(opts.json ? { responseMimeType: 'application/json' } : {}),
-		},
+		generationConfig: { ...tuning, ...(opts.json ? { responseMimeType: 'application/json' } : {}) },
 	};
 
 	let last_429 = '';
@@ -295,7 +320,17 @@ export async function generate(prompt, opts = {}) {
 			return { error: `空回應（finishReason=${finish}）` };
 		}
 		stmt_bump.run(today(), 1, tokens, 0);
-		return { text, ...(data.modelVersion ? { model_version: data.modelVersion } : {}) };
+		const version = data.modelVersion;
+		if (version && version !== MODEL && !warned_versions.has(version)) {
+			warned_versions.add(version);
+			console.warn(`[gemini] 設定的是 ${MODEL}，實際回應的是 ${version}`);
+		}
+		return {
+			text,
+			...(version ? { model_version: version } : {}),
+			// 沒有思考時對方不給這個欄位，記成 0
+			...(data.usageMetadata ? { thought_tokens: data.usageMetadata.thoughtsTokenCount ?? 0 } : {}),
+		};
 	}
 	stmt_bump.run(today(), 1, 0, 1);
 	return { error: `重試後仍然失敗（429${last_429 ? `，配額：${last_429}` : ''}）` };
