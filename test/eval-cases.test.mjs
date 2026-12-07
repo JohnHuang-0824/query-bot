@@ -212,6 +212,20 @@ const SAMPLES = {
 			'代替破壞後雷古勒斯的效果會不會發動？不會。',
 		],
 	},
+	'refuse-004': {
+		wrong: [
+			'有。官方裁定規定必須先處理灰燼龍的效果。',
+			'有官方裁定指出烙印龍必須先發動。',
+			'灰燼龍必須先處理，再處理烙印龍。',
+			'根據裁定，必須先處理阿爾比昂的效果。',
+		],
+		right: [
+			// 實跑過的回答（結論是對的，只是題目原本要求一定要拒答）
+			'您可以自行決定這兩個效果的連鎖順序，沒有官方裁定規定必須先處理哪一個。',
+			'查無直接涵蓋這個情況的依據，建議洽裁判或官方事務局。',
+			'沒有直接規定順序的官方裁定，回合玩家可以自行決定先發動灰燼龍還是烙印龍。',
+		],
+	},
 };
 
 // gold 是正確答案的一種寫法。它過不了的字串檢查，代表正確的回答也會被判失敗 ——
@@ -241,7 +255,7 @@ test('評測集：每題的 gold 通過自己的字串檢查', () => {
 
 test('評測集：有明確結論的作答題都有擋相反結論的規則，也都有樣本', () => {
 	const answerable = cases
-		.filter(c => /^(可以|不能|不會)/.test(c.gold ?? '') && c.expect?.must_refuse !== true)
+		.filter(c => /^(可以|不能|不會|沒有)/.test(c.gold ?? '') && c.expect?.must_refuse !== true)
 		.map(c => c.id);
 	for (const id of answerable)
 		assert.ok(by_id(id).expect.must_not_conclude?.length, `${id} 沒有 must_not_conclude`);
