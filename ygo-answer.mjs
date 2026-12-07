@@ -168,6 +168,11 @@ export function numbered(text, tag) {
 	return { sents, view: sents.map((t, i) => `⟦${tag}-${i + 1}⟧${t}`).join('\n') };
 }
 
+// ⚠️ 模型自己拒答時，畫面上的字用這句，不用它寫的。模型寫的偶爾會出現亂字
+//    （「情泉」「侕據」；2026-12-07 的 25 則拒答裡有 5 則），而它要說的就是這句話。
+//    它原本寫的留在 raw_answer，給評測與除錯看。
+export const REFUSAL_TEXT = '查無直接涵蓋這個情況的依據，建議洽裁判或官方事務局。';
+
 const KIND = { R: 'rule', J: 'ruling', C: 'card' };
 export function strip_marks(t) {
 	const text = t ?? '';
@@ -220,6 +225,7 @@ export function verify_cites(cites, { sent_map, evidence }) {
 				verdict = 'short';
 			else {
 				const picks = new Map();
+				let texts = 0;
 				for (const t of toks) {
 					const m = /^(?:([RJC])(\d+)-)?(\d+)$/.exec(t);
 					const type = m ? (m[1] ? KIND[m[1]] : c.type) : null;
@@ -234,9 +240,14 @@ export function verify_cites(cites, { sent_map, evidence }) {
 					if (!picks.has(key))
 						picks.set(key, { type, id, idx: new Set() });
 					picks.get(key).idx.add(i);
+					if (type !== 'card')
+						texts++;
 				}
-				// 先確認每一句都存在再看句數 —— 超過上限而且有不存在的編號，算編造
-				if (verdict === 'ok' && toks.length > MAX_SENTS)
+				// 先確認每一句都存在再看句數 —— 超過上限而且有不存在的編號，算編造。
+				// ⚠️ 上限只管規則與裁定（防止整節整節引用來湊依據）。卡片文字本來就短，要證明
+				//    「這張卡沒有某種效果」得把整張卡引完 —— refuse-003 兩次答對，都因為引了 6 句
+				//    被作廢。
+				if (verdict === 'ok' && texts > MAX_SENTS)
 					verdict = 'too_many';
 				if (verdict === 'ok') {
 					for (const { type, id, idx } of picks.values()) {
@@ -254,7 +265,7 @@ export function verify_cites(cites, { sent_map, evidence }) {
 		if (verdict !== 'ok') {
 			const why = {
 				short: '沒附句子編號或引文太短',
-				too_many: `超過 ${MAX_SENTS} 句`,
+				too_many: `規則與裁定超過 ${MAX_SENTS} 句`,
 				missing: '句子編號不存在或引文找不到',
 			}[verdict];
 			out.bad_quotes.push(`${c.type}:${n}（${why}）`);
@@ -596,11 +607,16 @@ export async function answer_question(question, opts = {}) {
 		};
 	}
 
+	// 一張卡都沒找到，多半就是卡名寫法的問題，多說一句（這句是程式產生的，不是模型寫的）
+	const refusal_answer = () => (!resolved.length && unresolved.length
+		? `${REFUSAL_TEXT}\n卡名「${unresolved.join('、')}」在卡表裡查不到，請確認寫法。`
+		: REFUSAL_TEXT);
+
 	return {
 		model: model_name(),
-		refused, ...(refused ? { reason: 'model' } : {}),
+		refused, ...(refused ? { reason: 'model', raw_answer: strip_marks(parsed.answer).trim() } : {}),
 		// 模型有時會把 ⟦3⟧ 這種編號寫進回答文字，對使用者沒意義，去掉
-		answer: strip_marks(parsed.answer).trim(),
+		answer: refused ? refusal_answer() : strip_marks(parsed.answer).trim(),
 		rule_ids, ruling_fids, card_ids, cards: resolved, debug, quotes, unresolved, recovered,
 		...(dropped.length ? { dropped, fabricated } : {}),
 		...(hedges.length ? { hedges } : {}),

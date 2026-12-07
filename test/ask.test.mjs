@@ -22,7 +22,7 @@ import 'data:text/javascript,process.env.YGO_RULING_DB = ":memory:"; process.env
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-	split_sents, numbered, strip_marks, verify_cites, mention_gaps, check_relevance,
+	split_sents, numbered, strip_marks, verify_cites, mention_gaps, check_relevance, REFUSAL_TEXT,
 } from '../ygo-answer.mjs';
 
 // 兩條規則、一條裁定、一張卡。規則 21 與 22 都有「第 3 句」，
@@ -133,6 +133,20 @@ test('沒有 sents 的內容、或超過 5 句 → 作廢，但不算編造', ()
 	const many = verify([{ type: 'rule', id: 21, sents: six }]);
 	assert.match(many.bad_quotes[0], /超過 5 句/);
 	assert.deepEqual([many.dropped.length, many.fabricated.length, many.quotes.length], [1, 0, 0]);
+});
+
+test('句數上限只管規則與裁定：卡片文字整張引完沒問題', () => {
+	// 卡片 555 只有兩句，這裡另外用一張 8 句的卡
+	const long_card = Array.from({ length: 8 }, (_, i) => `第 ${i + 1} 句卡片文字內容在這裡。`);
+	const many = { sent_map: { ...ctx().sent_map, card: new Map([[777, long_card]]) }, evidence: ctx().evidence };
+	const all_card = long_card.map((_, i) => `C777-${i + 1}`);
+	const r = verify_cites([{ type: 'card', id: 777, sents: all_card }], many);
+	assert.deepEqual([r.bad_quotes, r.card_ids, r.quotes[0].quote.split('\n').length], [[], [777], 8]);
+	// 5 句規則加上整張卡：規則只有 5 句，過
+	assert.deepEqual(verify_cites([{ type: 'rule', id: 21, sents: ['R21-1', 'R21-2', 'R21-3', 'R21-4', 'R22-1', ...all_card] }], many).bad_quotes.length, 0);
+	// 6 句規則加上卡片：規則超過了，照樣作廢
+	const six_rules = ['R21-1', 'R21-2', 'R21-3', 'R21-4', 'R22-1', 'R22-2', ...all_card];
+	assert.match(verify_cites([{ type: 'rule', id: 21, sents: six_rules }], many).bad_quotes[0], /規則與裁定超過 5 句/);
 });
 
 test('指向沒送過的東西算編造；超過 5 句裡混了不存在的句號也算', () => {
@@ -467,6 +481,21 @@ test('流程：回答被作廢時保留模型原本寫的內容，但不放進�
 	assert.equal(r.raw_answer, written);
 	assert.ok(!r.answer.includes(written));
 	assert.deepEqual([r.dropped.length, r.fabricated.length], [1, 0]);
+});
+
+test('流程：模型自己拒答時畫面上用固定句型，原本寫的留在 raw_answer', async t => {
+	const written = '查無直接涵蓋這個情泉的依據（模型寫的，偶爾有亂字）。';
+	const { r } = await ask(t, [select([LEAF.id], [CARD.name]), reply({ refused: true, answer: written, cites: [] })]);
+	assert.deepEqual([r.refused, r.reason, r.answer, r.raw_answer], [true, 'model', REFUSAL_TEXT, written]);
+});
+
+test('流程：一張卡都沒找到時固定句型後多一句卡名查不到；有找到或補上的卡就不提', async t => {
+	const not_found = await ask(t, [select([LEAF.id], [NO_CARD]), reply({ refused: true, cites: [] })]);
+	assert.equal(not_found.r.answer, `${REFUSAL_TEXT}\n卡名「${NO_CARD}」在卡表裡查不到，請確認寫法。`);
+	const found = await ask(t, [select([LEAF.id], [NO_CARD, CARD.name]), reply({ refused: true, cites: [] })]);
+	assert.equal(found.r.answer, REFUSAL_TEXT);
+	const recovered = await ask(t, [select([LEAF.id], [NO_CARD]), reply({ refused: true, cites: [] })], { question: '灰流麗可以發動嗎？' });
+	assert.equal(recovered.r.answer, REFUSAL_TEXT);
 });
 
 /* ---- 問題原文裡的卡名 ---- */
