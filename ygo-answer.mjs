@@ -362,6 +362,49 @@ function find_hedges(text) {
 	return HEDGE_WORDS.filter(w => text.includes(w));
 }
 
+/* ---------------------------------------------------------------- 挑裁定 */
+
+/**
+ * 挑要送進第二段的裁定。lists 是問題裡各張卡自己的裁定（新到舊），一張卡一個。
+ *
+ * 先收掛在兩張以上的卡的 —— 那才可能是在講這幾張卡的互動。它們之間的順序：
+ * 每掛到一張卡，加上「那張卡裁定總數分之一」，分數高的先，同分新的先。
+ * ⚠️ 不能只照日期排：兩張熱門卡的共同裁定很多只是剛好一起被舉例。rules-012
+ *    的青眼白龍與黑魔導就是，照日期排會把黑之魔導陣的那幾條擠掉。
+ * 剩下的名額各卡輪流拿，順序照 lists。
+ *
+ * ⚠️ 不能照卡的順序拿滿：第一張卡的裁定夠多就會把名額吃光。rules-001 就是
+ *    這樣，6 條全是大宇宙的，唯一同時講増殖するG、寫明不能發動的那條沒送出，
+ *    模型答成可以。
+ */
+export function pick_rulings(lists, limit) {
+	const seen = new Map();
+	for (const list of lists) {
+		for (const r of list) {
+			const hit = seen.get(r.fid) ?? { ruling: r, cards: 0, score: 0 };
+			hit.cards++;
+			hit.score += 1 / list.length;
+			seen.set(r.fid, hit);
+		}
+	}
+	const out = [...seen.values()]
+		.filter(x => x.cards > 1)
+		.sort((a, b) => b.score - a.score
+			|| (b.ruling.updated_at ?? '').localeCompare(a.ruling.updated_at ?? '')
+			|| b.ruling.fid - a.ruling.fid)
+		.slice(0, limit)
+		.map(x => x.ruling);
+
+	const own = lists.map(list => list.filter(r => seen.get(r.fid).cards === 1));
+	for (let i = 0; out.length < limit && own.some(list => i < list.length); i++) {
+		for (const list of own) {
+			if (i < list.length && out.length < limit)
+				out.push(list[i]);
+		}
+	}
+	return out;
+}
+
 /* ------------------------------------------------------------------ 主流程 */
 
 /**
@@ -425,7 +468,9 @@ export async function answer_question(question, opts = {}) {
 	// 上限跟著 MAX_SECTIONS 一起放大，否則多挑的章節會被靜靜切掉。
 	const rules = collect_sections(section_ids, 40000);
 
-	const rulings = [];
+	// 官方編號 → 那張卡的裁定。⚠️ 用編號當鍵：兩種寫法指到同一張卡時只能算
+	// 一張，否則它的裁定會全部變成「兩張卡共同」的。
+	const rulings_by_card = new Map();
 	const resolved = [];
 	const card_ctx = [];
 	// ⚠️ 卡名解析不到時不報錯、只是少了卡文與裁定 —— 失敗是無聲的。
@@ -449,10 +494,7 @@ export async function answer_question(question, opts = {}) {
 			return;
 		if (allow_fetch)
 			await refresh_rulings(card.cid);
-		for (const r of get_rulings(card.cid).slice(0, MAX_RULINGS)) {
-			if (!rulings.some(x => x.fid === r.fid))
-				rulings.push(r);
-		}
+		rulings_by_card.set(card.cid, get_rulings(card.cid));
 	};
 	for (const name of card_names) {
 		const id = resolve_id(name);
@@ -465,8 +507,8 @@ export async function answer_question(question, opts = {}) {
 		await add_card(id, card);
 	}
 	// 第一段偶爾漏抓卡片，或把卡名改寫成解析不到的樣子（常見是改成簡中）。問題
-	// 原文裡完整寫出來的卡名補在後面 —— 排在第一段的卡之後，裁定名額不夠時先讓
-	// 第一段的。指定第一段結果的測試路徑不補，依據才固定。
+	// 原文裡完整寫出來的卡名補在後面 —— 排在第一段的卡之後，裁定名額輪流分時
+	// 第一段的先拿。指定第一段結果的測試路徑不補，依據才固定。
 	const recovered = [];
 	if (!Array.isArray(opts.force_sections)) {
 		for (const id of find_names(question)) {
@@ -483,12 +525,12 @@ export async function answer_question(question, opts = {}) {
 	base.recovered = recovered;
 	// 只把要送進去的那幾條抓全文，其餘留標題就好 —— 每多一條就是一次請求。
 	// 手上的全文夠不夠新由 ensure_detail 判斷，夠新就不發請求。
-	for (const r of rulings.slice(0, MAX_RULINGS)) {
+	const chosen = pick_rulings([...rulings_by_card.values()], MAX_RULINGS);
+	for (const r of chosen) {
 		if (allow_fetch)
 			await ensure_detail(r.fid);
 	}
-	const ruling_ctx = rulings.slice(0, MAX_RULINGS)
-		.map(r => get_ruling(r.fid) ?? r);
+	const ruling_ctx = chosen.map(r => get_ruling(r.fid) ?? r);
 
 	// ⚠️ 診斷用。配額是每天 20 次，而「為什麼答不出來」幾乎都要看中間
 	//    狀態才知道 —— 選了哪幾節、卡名解析成什麼、送了哪幾條裁定。

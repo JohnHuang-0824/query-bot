@@ -22,7 +22,7 @@ import 'data:text/javascript,process.env.YGO_RULING_DB = ":memory:"; process.env
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-	split_sents, numbered, strip_marks, verify_cites, mention_gaps, check_relevance, REFUSAL_TEXT,
+	split_sents, numbered, strip_marks, verify_cites, mention_gaps, check_relevance, REFUSAL_TEXT, pick_rulings,
 } from '../ygo-answer.mjs';
 
 // 兩條規則、一條裁定、一張卡。規則 21 與 22 都有「第 3 句」，
@@ -317,6 +317,40 @@ test('展開：目錄裡找不到的編號原樣保留、不炸', () => {
 	assert.deepEqual(expand_stubs([999], ROWS), [999]);
 });
 
+/* ---- 挑裁定 ---- */
+
+const ruling = (fid, updated_at = '2026-01-01') => ({ fid, updated_at });
+const fids = list => list.map(r => r.fid);
+
+test('挑裁定：只有一張卡時就是它最前面的幾條', () => {
+	assert.deepEqual(fids(pick_rulings([[ruling(9), ruling(8), ruling(7), ruling(6)]], 3)), [9, 8, 7]);
+	assert.deepEqual(pick_rulings([], 3), []);
+});
+
+test('挑裁定：兩張卡共同的先收（即使比較舊），剩下的輪流分', () => {
+	const common = ruling(1, '2020-01-01');
+	const a = [ruling(19), ruling(18), ruling(17), common];
+	assert.deepEqual(fids(pick_rulings([a, [ruling(29), common]], 4)), [1, 19, 29, 18]);
+});
+
+test('挑裁定：熱門卡之間剛好一起出現的，排在掛到專門卡的後面', () => {
+	const noise = ruling(1, '2026-12-01');
+	const [old_hit, new_hit] = [ruling(2, '2017-01-01'), ruling(3, '2025-01-01')];
+	const rare = [new_hit, old_hit];
+	const popular = [noise, new_hit, old_hit, ruling(11), ruling(12), ruling(13)];
+	const other_popular = [noise, ruling(21), ruling(22), ruling(23)];
+	assert.deepEqual(fids(pick_rulings([rare, popular, other_popular], 3)), [3, 2, 1]);
+});
+
+test('挑裁定：掛越多張卡分數越高，同分的新的先', () => {
+	const [old_two, new_two, three] = [ruling(1, '2020-01-01'), ruling(2, '2025-01-01'), ruling(3, '2019-01-01')];
+	assert.deepEqual(fids(pick_rulings([[new_two, old_two, three], [new_two, three], [old_two, three]], 6)), [3, 2, 1]);
+});
+
+test('挑裁定：一張卡的拿完了，名額給其他卡', () => {
+	assert.deepEqual(fids(pick_rulings([[ruling(19)], [ruling(29), ruling(28), ruling(27)]], 3)), [19, 29, 28]);
+});
+
 /* ---- answer_question：整條流程，用假模型 ---- */
 
 import { answer_question } from '../ygo-answer.mjs';
@@ -444,6 +478,33 @@ test('流程：裁定快取過期時重抓，新裁定和改過的全文送進�
 	const second = await run();
 	assert.ok(second.calls[1].prompt.includes('改過的回答內容在這裡'));
 	assert.ok(second.calls[1].prompt.includes('後來發布的新裁定內容'));
+});
+
+test('流程：第一張卡裁定很多時，共同裁定和第二張卡的裁定仍然送得進去', async t => {
+	// rules-001 的形狀：大宇宙自己就有 7 條比較新的，跟増殖するG 共同的那條最舊
+	const [macro, maxx] = [get_card(30241314), get_card(23434538)];
+	const rows = (list, date) => list.map(fid => ({ fid, date }));
+	const site = {
+		[macro.cid]: [...rows([307, 306, 305, 304, 303, 302, 301], '2026-02-01'), ...rows([300], '2020-01-01')],
+		[maxx.cid]: [...rows([401], '2025-01-01'), ...rows([300], '2020-01-01')],
+	};
+	const dates = new Map(Object.values(site).flat().map(r => [r.fid, r.date]));
+	const real_now = Date.now;
+	let skew = 0;
+	t.mock.method(Date, 'now', () => real_now() + skew);
+	t.mock.method(globalThis, 'fetch', async url => {
+		const q = new URL(url).searchParams;
+		skew += 61_000;
+		if (q.get('ope') === '5')
+			return new Response(`<span>${dates.get(Number(q.get('fid')))}</span><div id="question_text">問題</div><div id="answer_text">回答內容。</div>`);
+		const list = site[q.get('cid')];
+		return new Response(`全${list.length}件` + list.map(r =>
+			`<div class="t_row"><span class="name">標題</span><span>更新日:</span> ${r.date} ope=5&fid=${r.fid}</div>`).join(''));
+	});
+	// 大宇宙用卡名和卡號寫兩次：同一張卡不能自己跟自己「共同」
+	const cards = ['大宇宙', String(macro.id), '増殖するG'];
+	const { r } = await ask(t, [select([LEAF.id], cards), reply({ refused: true, cites: [] })], { allow_fetch: true });
+	assert.deepEqual(r.debug.rulings, ['300', '307', '401', '306', '305', '304']);
 });
 
 test('流程：卡表裡沒有的卡號算解析不到', async t => {
