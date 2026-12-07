@@ -13,6 +13,7 @@
  *
  * 呼叫端只認這個檔。各家的 generate(prompt, opts) 介面相同，回傳
  * `{text}` 或 `{error}`；opts.stage（'select' | 'answer'）決定走哪一家。
+ * 對方有回報實際版本時，成功的回傳另外帶 `model_version`。
  *
  * ⚠️ 換供應者就等於換模型，要重跑評測用數字比較。
  */

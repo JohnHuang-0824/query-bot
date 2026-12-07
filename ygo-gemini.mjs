@@ -151,9 +151,10 @@ function parse_429(text) {
  *
  * @param {string} prompt
  * @param {{ json?: boolean, max_tokens?: number, temperature?: number }} opts
- * @returns {Promise<{ text: string } | { error: string }>}
+ * @returns {Promise<{ text: string, model_version?: string } | { error: string }>}
  *   ⚠️ 失敗回的是 `{error}` 而不是丟例外 —— 呼叫端幾乎都要走降級路徑，
  *      用回傳值表達比 try/catch 清楚。
+ *   model_version：對方回報實際跑的版本（回應的 modelVersion）。
  */
 export async function generate(prompt, opts = {}) {
 	if (!KEY)
@@ -294,7 +295,7 @@ export async function generate(prompt, opts = {}) {
 			return { error: `空回應（finishReason=${finish}）` };
 		}
 		stmt_bump.run(today(), 1, tokens, 0);
-		return { text };
+		return { text, ...(data.modelVersion ? { model_version: data.modelVersion } : {}) };
 	}
 	stmt_bump.run(today(), 1, 0, 1);
 	return { error: `重試後仍然失敗（429${last_429 ? `，配額：${last_429}` : ''}）` };

@@ -507,6 +507,16 @@ test('流程：第一張卡裁定很多時，共同裁定和第二張卡的裁�
 	assert.deepEqual(r.debug.rulings, ['300', '307', '401', '306', '305', '304']);
 });
 
+test('流程：對方回報的模型版本跟著回傳，回答被作廢時也在', async () => {
+	const replies = [
+		{ text: JSON.stringify(select()), model_version: '版本甲' },
+		{ text: JSON.stringify(reply({ cites: [] })), model_version: '版本乙' },
+	];
+	const r = await answer_question('測試問題', { allow_fetch: false, gen_fn: async () => replies.shift() });
+	assert.equal(r.reason, 'no_cite');
+	assert.deepEqual(r.model_versions, { select: '版本甲', answer: '版本乙' });
+});
+
 test('流程：卡表裡沒有的卡號算解析不到', async t => {
 	const { r } = await ask(t, [select([], ['999999999'])]);
 	assert.equal(r.reason, 'no_evidence');

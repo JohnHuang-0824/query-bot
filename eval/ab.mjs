@@ -216,14 +216,18 @@ async function inside() {
 	for (let run = 1; run <= runs && !halted; run++) {
 		// 單數輪 old 先、雙數輪 new 先
 		for (const side of run % 2 ? SIDES : [...SIDES].reverse()) {
+			// 在這裡記版本：被比較的舊版程式不一定會回傳
+			let model_version;
 			const r = await version[side].answer_question(c.question, {
 				allow_fetch: false, wait_for_slot: true, force_sections: sections, force_cards: list('cards'),
 				gen_fn: async (prompt, opts) => {
 					prompts[side] = prompt;
-					return args.dry ? fake : generate(prompt, opts);
+					const res = args.dry ? fake : await generate(prompt, opts);
+					model_version = res.model_version;
+					return res;
 				},
 			});
-			const record = { run, side, prompt_chars: prompts[side]?.length, rulings_sent: r.debug?.rulings, ...(r.error ? { error: r.error } : {}) };
+			const record = { run, side, prompt_chars: prompts[side]?.length, rulings_sent: r.debug?.rulings, model_version, ...(r.error ? { error: r.error } : {}) };
 			if (r.error) {
 				record.outcome = '呼叫失敗';
 				halted = halt_reason(r.error);
@@ -253,6 +257,9 @@ async function inside() {
 		}
 	}
 
+	const versions = new Set(results.map(x => x.model_version).filter(Boolean));
+	if (versions.size)
+		console.log(`\n模型回報的版本：${[...versions].join('、')}${versions.size > 1 ? '  ⚠️ 中途換了版本' : ''}`);
 	const evidence = new Set(results.map(x => x.rulings_sent?.join(',') || '無'));
 	console.log(`\n送出的裁定：${[...evidence].join('／')}${evidence.size > 1 ? '  ⚠️ 兩次之間不一樣' : ''}`);
 	for (const side of SIDES) {

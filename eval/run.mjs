@@ -82,7 +82,7 @@ function save_answer(c, r, rule_paths) {
 	saved.push({
 		id: c.id, question: c.question, answer: r.answer, refused: r.refused, reason: r.reason,
 		rule_ids: r.rule_ids, rule_paths, ruling_fids: r.ruling_fids, quotes: r.quotes, dropped: r.dropped,
-		fabricated: r.fabricated, raw_answer: r.raw_answer, recovered: r.recovered,
+		fabricated: r.fabricated, raw_answer: r.raw_answer, recovered: r.recovered, model_versions: r.model_versions,
 	});
 	const settings = {
 		fetch: ALLOW_FETCH,
@@ -342,6 +342,11 @@ if (answers.length) {
 		if (a.gold)
 			console.log(`  gold ${a.gold.split(String.fromCharCode(10)).join(' ')}`);
 	}
+}
+
+if (answers.length) {
+	const seen = new Set(answers.flatMap(a => Object.values(a.r.model_versions ?? {})));
+	console.log(`\n模型回報的版本：${[...seen].join('、') || '沒有回報'}`);
 }
 
 if (refusal_tally.size) {

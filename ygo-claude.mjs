@@ -69,7 +69,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
  * @param {string} prompt
  * @param {{ stage?: 'select'|'answer', json?: boolean, max_tokens?: number,
  *           temperature?: number, wait_for_slot?: boolean, wait_max_ms?: number }} opts
- * @returns {Promise<{ text: string } | { error: string }>}
+ * @returns {Promise<{ text: string, model_version?: string } | { error: string }>}
+ *   model_version：對方回報實際跑的版本。
  */
 export async function generate(prompt, opts = {}) {
 	if (!KEY)
@@ -172,7 +173,7 @@ export async function generate(prompt, opts = {}) {
 			return { error: `空回應（stop_reason=${data?.stop_reason ?? '未知'}）` };
 		}
 		stmt_bump.run(quota_day(), 1, tokens, 0);
-		return { text };
+		return { text, ...(data.model ? { model_version: data.model } : {}) };
 	}
 	stmt_bump.run(quota_day(), 1, 0, 1);
 	return { error: '重試後仍然失敗' };

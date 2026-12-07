@@ -418,8 +418,9 @@ export function pick_rulings(lists, limit) {
  *   refused: boolean, answer: string, model: string,
  *   rule_ids: number[], ruling_fids: number[], card_ids: number[], cards: string[],
  *   error?: string, dropped?: string[], fabricated?: string[], unresolved?: string[],
- *   recovered?: string[], raw_answer?: string
+ *   recovered?: string[], raw_answer?: string, model_versions?: { select?: string, answer?: string }
  * }>}
+ *   model_versions：兩段各自由對方回報、實際跑的模型版本（供應者沒回報就沒有）。
  *   recovered：第一段沒給、從問題原文比對補上的卡。
  *   fabricated：dropped 裡指向沒送過的東西的那幾筆（見 verify_cites）。
  *   raw_answer：回答被程式作廢時模型原本寫的內容，只給評測與除錯看，
@@ -427,10 +428,17 @@ export function pick_rulings(lists, limit) {
  */
 export async function answer_question(question, opts = {}) {
 	const allow_fetch = opts.allow_fetch ?? true;
-	const gen_fn = opts.gen_fn ?? generate;
+	// 順手記下對方回報的版本：同一個模型名稱背後換了版，評測結果會變卻找不到原因。
+	const model_versions = {};
+	const gen_fn = async (prompt, options) => {
+		const res = await (opts.gen_fn ?? generate)(prompt, options);
+		if (res.model_version)
+			model_versions[options.stage] = res.model_version;
+		return res;
+	};
 	// 批次評測時傳 wait_for_slot，讓節流變成等待而不是失敗
 	const gen = { wait_for_slot: opts.wait_for_slot === true };
-	const base = { model: model_name(), rule_ids: [], ruling_fids: [], cards: [] };
+	const base = { model: model_name(), rule_ids: [], ruling_fids: [], cards: [], model_versions };
 
 	if (!corpus_state().sections)
 		return { ...base, refused: true, answer: '規則語料還沒匯入，無法作答。', error: '語料為空' };
@@ -659,7 +667,7 @@ export async function answer_question(question, opts = {}) {
 		refused, ...(refused ? { reason: 'model', raw_answer: strip_marks(parsed.answer).trim() } : {}),
 		// 模型有時會把 ⟦3⟧ 這種編號寫進回答文字，對使用者沒意義，去掉
 		answer: refused ? refusal_answer() : strip_marks(parsed.answer).trim(),
-		rule_ids, ruling_fids, card_ids, cards: resolved, debug, quotes, unresolved, recovered,
+		rule_ids, ruling_fids, card_ids, cards: resolved, debug, quotes, unresolved, recovered, model_versions,
 		...(dropped.length ? { dropped, fabricated } : {}),
 		...(hedges.length ? { hedges } : {}),
 	};

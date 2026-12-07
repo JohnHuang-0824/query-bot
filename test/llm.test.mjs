@@ -40,17 +40,19 @@ const cut_off = () => new Response(new ReadableStream({
 const providers = [
 	{
 		name: 'Gemini', api: gemini,
-		ok: () => Response.json({ candidates: [{ content: { parts: [{ text: '好' }] }, finishReason: 'STOP' }] }),
+		ok: extra => Response.json({ candidates: [{ content: { parts: [{ text: '好' }] }, finishReason: 'STOP' }], ...extra }),
+		versioned: { modelVersion: '版本甲' },
 		counted: () => gemini.usage().days.reduce((n, d) => n + d.errors, 0),
 	},
 	{
 		name: 'Claude', api: claude,
-		ok: () => Response.json({ content: [{ type: 'text', text: '好' }], stop_reason: 'end_turn' }),
+		ok: extra => Response.json({ content: [{ type: 'text', text: '好' }], stop_reason: 'end_turn', ...extra }),
+		versioned: { model: '版本甲' },
 		counted: () => claude.usage().days.reduce((n, d) => n + d.errors, 0),
 	},
 ];
 
-for (const { name, api, ok, counted } of providers) {
+for (const { name, api, ok, versioned, counted } of providers) {
 	/** 失敗要回 {error}、不丟例外、記進錯誤數，而且不重送 */
 	async function fails(t, reply, pattern) {
 		const calls = fake_api(t, reply);
@@ -61,8 +63,13 @@ for (const { name, api, ok, counted } of providers) {
 		assert.equal(calls.length, 1);
 	}
 
+	test(`${name}：對方回報的版本一起帶回`, async t => {
+		fake_api(t, () => ok(versioned));
+		assert.deepEqual(await api.generate('問題'), { text: '好', model_version: '版本甲' });
+	});
+
 	test(`${name}：正常回應`, async t => {
-		const calls = fake_api(t, ok);
+		const calls = fake_api(t, () => ok());
 		assert.deepEqual(await api.generate('問題'), { text: '好' });
 		assert.ok(calls[0].signal instanceof AbortSignal, '請求要帶逾時');
 	});
@@ -98,7 +105,7 @@ test('Gemini：每分鐘 429 照對方給的秒數等，然後重試成功', asy
 	const limited = () => Response.json({
 		error: { details: [{ retryDelay: '0.01s' }, { violations: [{ quotaId: 'RequestsPerMinute' }] }] },
 	}, { status: 429 });
-	const calls = fake_api(t, limited, providers[0].ok);
+	const calls = fake_api(t, limited, () => providers[0].ok());
 	assert.deepEqual(await gemini.generate('問題'), { text: '好' });
 	assert.equal(calls.length, 2);
 });
