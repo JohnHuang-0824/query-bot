@@ -48,6 +48,11 @@ test('題目的字串檢查：答對的寫法要過，錯誤結論與拒答照�
 	const { cases } = JSON.parse(readFileSync(new URL('../eval/rules-cases.json', import.meta.url), 'utf8'));
 	const check = (id, answer) => score_answer(cases.find(c => c.id === id), answer);
 
+	// rules-002：重寫後的題目，答對的寫法要過，答「可以」與拒答不過
+	assert.deepEqual(check('rules-002', answered('不能發動。螭吻的①是「時」類誘發效果，在連鎖2以上被破壞，整個連鎖處理完已經錯過時點。')), []);
+	assert.ok(check('rules-002', answered('可以發動，連鎖處理完之後還能發動。')).length);
+	assert.ok(check('rules-002', refused('查無直接涵蓋這個情況的依據。')).length);
+
 	// rules-003：用「同一個效果」帶過 1回合1次 也算
 	assert.deepEqual(check('rules-003', answered('怪獸效果的發動被「神之通告」無效時，這隻怪獸在該回合不能再次發動同一個效果。')), []);
 	assert.deepEqual(check('rules-003', answered('不能。怪獸效果被無效仍算使用，同一個「1回合1次」的效果不能再發動。')), []);
