@@ -84,6 +84,8 @@ db.exec(`
 	);
 `);
 // Google 回報「今天的配額用完了」之後存在這裡，所有行程共用，太平洋換日自動失效。
+// 配額每個模型各算各的（quotaId 是 …PerProjectPerModel），所以 source 記模型名稱：
+// 換了 GEMINI_MODEL 不會被上一個模型的紀錄擋住。
 db.exec(`
 	CREATE TABLE IF NOT EXISTS llm_quota_block (
 		source TEXT PRIMARY KEY,
@@ -99,7 +101,7 @@ const stmt_block_set = db.prepare(`
 `);
 
 function quota_block() {
-	const b = stmt_block_get.get('gemini');
+	const b = stmt_block_get.get(MODEL);
 	return b && b.day === quota_day() ? b : null;
 }
 
@@ -262,7 +264,7 @@ export async function generate(prompt, opts = {}) {
 			last_429 = quota || '未指明配額';
 			// 每日配額（quotaId 含 PerDay）用完 = 今天不用再試。記下來讓後面的請求在本機擋掉。
 			if (/PerDay/i.test(quota)) {
-				stmt_block_set.run('gemini', today(), quota, value);
+				stmt_block_set.run(MODEL, today(), quota, value);
 				stmt_bump.run(today(), 1, 0, 1);
 				return { error: `節流：每日上限（Google 回報 ${value || '未知'} 次/天，${quota}），台灣時間 ${reset_text()} 重置` };
 			}

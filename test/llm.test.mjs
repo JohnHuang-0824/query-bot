@@ -8,6 +8,9 @@ import 'data:text/javascript,Object.assign(process.env, { YGO_RULING_DB: ":memor
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import * as gemini from '../ygo-gemini.mjs';
 import * as claude from '../ygo-claude.mjs';
 
@@ -163,11 +166,37 @@ test('Gemini：回報思考用量；沒有思考記成 0；版本跟設定不同
 	assert.match(warn.mock.calls[0].arguments[0], /設定的是 gemini-2\.5-flash，實際回應的是 別的版本/);
 });
 
+const exhausted = () => Response.json({
+	error: { details: [{ violations: [{ quotaId: 'GenerateRequestsPerDayPerProject', quotaValue: '20' }] }] },
+}, { status: 429 });
+
+test('Gemini：每日上限按模型記，換模型照常送出', async t => {
+	t.mock.method(console, 'warn', () => {});
+	// 紀錄要跨模組實例看得到，不能用 :memory:
+	const dir = mkdtempSync(join(tmpdir(), 'ygo-llm-'));
+	process.env.YGO_RULING_DB = join(dir, 'quota.db');
+	t.after(() => {
+		process.env.YGO_RULING_DB = ':memory:';
+		// Windows 上資料庫還開著時刪不掉，留給系統清暫存
+		try {
+			rmSync(dir, { recursive: true, force: true });
+		}
+		catch { /* 同上 */ }
+	});
+	const first = await gemini_as('gemini-3.8-flash', 'quota-a');
+	const same = await gemini_as('gemini-3.8-flash', 'quota-b');
+	const other = await gemini_as('gemini-3.5-flash-lite', 'quota-c');
+	const calls = fake_api(t, exhausted, () => providers[0].ok());
+	assert.match((await first.generate('問題')).error, /每日上限/);
+	assert.match((await same.generate('問題')).error, /每日上限/);
+	assert.equal(calls.length, 1);
+	assert.equal((await other.generate('問題')).text, '好');
+	assert.equal(same.usage().quota_block.value, '20');
+	assert.equal(other.usage().quota_block, null);
+});
+
 // ⚠️ 每日配額用完會記下來、當天不再送請求，所以這條放最後。
 test('Gemini：每日 429 不重試，之後的請求在本機擋掉', async t => {
-	const exhausted = () => Response.json({
-		error: { details: [{ violations: [{ quotaId: 'GenerateRequestsPerDayPerProject', quotaValue: '20' }] }] },
-	}, { status: 429 });
 	const calls = fake_api(t, exhausted);
 	assert.match((await gemini.generate('問題')).error, /每日上限（Google 回報 20/);
 	assert.match((await gemini.generate('問題')).error, /每日上限/);
