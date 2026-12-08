@@ -50,23 +50,47 @@ function clip(t, n) {
 	return t.length <= n ? t : `${t.slice(0, n)}…`;
 }
 
+function rule_line(id) {
+	const s = get_section(id);
+	return s ? `・規則：${clip(s.path, 60)} <${section_url(s.file)}>` : null;
+}
+
+function ruling_line(fid) {
+	const g = get_ruling(fid);
+	return `・官方 Q&A ${fid}${g?.updated_at ? `（${g.updated_at}）` : ''} <https://www.db.yugioh-card.com/yugiohdb/faq_search.action?ope=5&fid=${fid}&request_locale=ja>`;
+}
+
 function source_lines(r) {
 	const out = [];
 	for (const id of r.rule_ids) {
-		const s = get_section(id);
-		if (s)
-			out.push(`・規則：${clip(s.path, 60)} <${section_url(s.file)}>`);
+		const line = rule_line(id);
+		if (line)
+			out.push(line);
 	}
 	for (const id of r.card_ids ?? []) {
 		const c = get_card(id);
 		if (c)
 			out.push(`・卡片效果：${c.text.tw_name}`);
 	}
-	for (const fid of r.ruling_fids) {
-		const g = get_ruling(fid);
-		out.push(`・官方 Q&A ${fid}${g?.updated_at ? `（${g.updated_at}）` : ''} <https://www.db.yugioh-card.com/yugiohdb/faq_search.action?ope=5&fid=${fid}&request_locale=ja>`);
-	}
+	for (const fid of r.ruling_fids)
+		out.push(ruling_line(fid));
 	return out;
+}
+
+// 拒答時列給使用者自己看的連結數。章節與裁定各列這麼多條，順序照送進模型的順序。
+const MAX_RELATED = 3;
+
+/**
+ * 拒答時沒有任何引用，但檢索到的資料還是列出來，讓使用者自己去看。
+ * ⚠️ 只列連結，不說它們支持什麼結論 —— 模型已經判斷沒有直接涵蓋，標題也寫明了。
+ *
+ * @param {{ rule_ids?: number[], ruling_fids?: number[] } | undefined} related
+ */
+export function related_lines(related, max = MAX_RELATED) {
+	return [
+		...(related?.rule_ids ?? []).map(rule_line).filter(Boolean).slice(0, max),
+		...(related?.ruling_fids ?? []).slice(0, max).map(ruling_line),
+	];
 }
 
 // 畫面和日誌寫實際回應的版本：設定的名稱可能早就被供應者轉到別的模型。對方
@@ -110,6 +134,7 @@ export async function execute(interaction) {
 	}
 
 	const sources = source_lines(r);
+	const related = r.refused ? related_lines(r.related) : [];
 	const head = r.refused ? '🔸 **查無足夠依據**' : '';
 	// 把問題一起顯示。slash command 的參數在不同客戶端顯示方式不一，長問題
 	// 還會被截斷 —— 而這種回答常常被截圖轉貼，沒有問題就看不懂在答什麼。
@@ -119,6 +144,7 @@ export async function execute(interaction) {
 		head,
 		r.answer,
 		sources.length ? `\n**出處**\n${sources.join('\n')}` : '',
+		related.length ? `\n**檢索到的相關資料**（不一定能回答你的問題）\n${related.join('\n')}` : '',
 		`-# 非官方裁定，僅供參考｜規則出自 OCG Rule，裁定出自 Konami 官方資料庫｜${shown_model(r)}`,
 	].filter(Boolean).join('\n');
 

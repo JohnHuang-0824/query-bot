@@ -640,6 +640,13 @@ test('流程：force_sections 跳過第一段的模型呼叫', async t => {
 	assert.deepEqual(calls.map(c => c.stage), ['answer']);
 });
 
+test('流程：拒答時也回傳檢索到的章節編號（含帶上的子章節）', async t => {
+	const { r } = await ask(t, [select([STUB.id]), reply({ refused: true, cites: [] })]);
+	assert.equal(r.refused, true);
+	assert.deepEqual(r.rule_ids, []);
+	assert.deepEqual(r.related, { rule_ids: [STUB.id, CHILD.id], ruling_fids: [] });
+});
+
 test('流程：第一段挑到空殼母章節時，子章節也送進第二段', async t => {
 	const { r, calls } = await ask(t, [select([STUB.id]), reply({ refused: true, cites: [] })]);
 	assert.ok(r.debug.sections.some(s => s.startsWith(`${CHILD.id}:`)), r.debug.sections.join(' '));
@@ -652,6 +659,15 @@ test('流程：第一段挑到空殼母章節時，子章節也送進第二段',
 //    漏掉的話測試會吃掉真的配額。
 async function run_command(t, user_id, respond) {
 	const { execute } = await import('../commands/ask.js');
+	// 開發機的 .env 可能開著相關性檢查，那會多一次模型呼叫
+	const saved_relevance = process.env.ASK_RELEVANCE_CHECK;
+	process.env.ASK_RELEVANCE_CHECK = '';
+	t.after(() => {
+		if (saved_relevance === undefined)
+			delete process.env.ASK_RELEVANCE_CHECK;
+		else
+			process.env.ASK_RELEVANCE_CHECK = saved_relevance;
+	});
 	const real = globalThis.fetch;
 	t.mock.method(globalThis, 'fetch', async (url, init) =>
 		String(url).includes(':generateContent') ? respond() : real(url, init));
@@ -688,5 +704,32 @@ test('指令：拒答是正常回覆，照算次數', async t => {
 	const body = JSON.stringify({ candidates: [{ content: { parts: [{ text: '{"sections":[],"cards":[]}' }] }, finishReason: 'STOP' }] });
 	const { reply, used } = await run_command(t, 'cmd-refuse', () => new Response(body));
 	assert.match(reply, /查無足夠依據/);
+	assert.doesNotMatch(reply, /檢索到的相關資料/, '什麼都沒檢索到就不列');
 	assert.equal(used, 1);
+});
+
+/** 依序回應第一段、第二段的 Gemini 回應 */
+const two_stage = (...replies) => () => new Response(JSON.stringify({
+	candidates: [{ content: { parts: [{ text: JSON.stringify(replies.shift()) }] }, finishReason: 'STOP' }],
+}));
+
+test('指令：拒答時列出檢索到的章節連結，標明不一定能回答', async t => {
+	const { reply: shown } = await run_command(t, 'cmd-related', two_stage(select(), reply({ refused: true, cites: [] })));
+	assert.match(shown, /查無足夠依據/);
+	assert.match(shown, /\*\*檢索到的相關資料\*\*（不一定能回答你的問題）\n・規則：內容完整的章節 </);
+	assert.doesNotMatch(shown, /\*\*出處\*\*/);
+});
+
+test('指令：有作答時只列被引用的出處，不列相關資料', async t => {
+	const { reply: shown } = await run_command(t, 'cmd-cited', two_stage(select(), reply()));
+	assert.match(shown, /\*\*出處\*\*\n・規則：內容完整的章節 </);
+	assert.doesNotMatch(shown, /檢索到的相關資料/);
+});
+
+test('指令：相關資料章節與裁定各最多列 3 條，找不到的章節不列', async () => {
+	const { related_lines } = await import('../commands/ask.js');
+	assert.equal(related_lines({ rule_ids: [LEAF.id, STUB.id, CHILD.id, LEAF.id], ruling_fids: [] }).length, 3);
+	assert.equal(related_lines({ rule_ids: [], ruling_fids: [1, 2, 3, 4] }).length, 3);
+	assert.deepEqual(related_lines({ rule_ids: [999999], ruling_fids: [] }), []);
+	assert.deepEqual(related_lines(undefined), []);
 });

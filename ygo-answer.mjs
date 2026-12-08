@@ -424,6 +424,8 @@ export function pick_rulings(lists, limit) {
  *   model_versions：兩段各自由對方回報、實際跑的模型版本（供應者沒回報就沒有）。
  *   thought_tokens：兩段各自的思考用量（目前只有 Gemini 回報）。
  *   recovered：第一段沒給、從問題原文比對補上的卡。
+ *   related：檢索到、送進第二段的規則章節與裁定編號（順序同送進去的順序），不論
+ *   最後有沒有被引用。拒答時畫面上列出來；第一段就失敗的回傳沒有這個欄位。
  *   fabricated：dropped 裡指向沒送過的東西的那幾筆（見 verify_cites）。
  *   raw_answer：回答被程式作廢時模型原本寫的內容，只給評測與除錯看，
  *   ⚠️ 不可以顯示給使用者 —— 它就是沒通過檢查的那份。
@@ -546,6 +548,9 @@ export async function answer_question(question, opts = {}) {
 			await ensure_detail(r.fid);
 	}
 	const ruling_ctx = chosen.map(r => get_ruling(r.fid) ?? r);
+	// 這次檢索到、送進第二段的章節與裁定編號。拒答時沒有任何引用，畫面上就列這個
+	// 給使用者自己看（見 commands/ask.js）。debug 裡是給人讀的字串，這是編號。
+	base.related = { rule_ids: rules.map(r => r.id), ruling_fids: ruling_ctx.map(r => r.fid) };
 
 	// ⚠️ 診斷用。配額是每天 20 次，而「為什麼答不出來」幾乎都要看中間
 	//    狀態才知道 —— 選了哪幾節、卡名解析成什麼、送了哪幾條裁定。
@@ -675,6 +680,7 @@ export async function answer_question(question, opts = {}) {
 		// 模型有時會把 ⟦3⟧ 這種編號寫進回答文字，對使用者沒意義，去掉
 		answer: refused ? refusal_answer() : strip_marks(parsed.answer).trim(),
 		rule_ids, ruling_fids, card_ids, cards: resolved, debug, quotes, unresolved, recovered, model_versions, thought_tokens,
+		related: base.related,
 		...(dropped.length ? { dropped, fabricated } : {}),
 		...(hedges.length ? { hedges } : {}),
 	};
