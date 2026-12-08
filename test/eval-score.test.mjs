@@ -44,6 +44,28 @@ test('丟掉的引用分成編造和格式不符，兩種都算沒通過', () =>
 	assert.match(run({ dropped: ['a'] })[0], /^模型編造了引用：a$/);
 });
 
+test('題目的字串檢查：答對的寫法要過，錯誤結論與拒答照樣不過', () => {
+	const { cases } = JSON.parse(readFileSync(new URL('../eval/rules-cases.json', import.meta.url), 'utf8'));
+	const check = (id, answer) => score_answer(cases.find(c => c.id === id), answer);
+
+	// rules-003：用「同一個效果」帶過 1回合1次 也算
+	assert.deepEqual(check('rules-003', answered('怪獸效果的發動被「神之通告」無效時，這隻怪獸在該回合不能再次發動同一個效果。')), []);
+	assert.deepEqual(check('rules-003', answered('不能。怪獸效果被無效仍算使用，同一個「1回合1次」的效果不能再發動。')), []);
+	assert.ok(check('rules-003', answered('可以再發動同一個效果。')).length);
+	assert.ok(check('rules-003', refused('查無直接涵蓋這個情況的依據。')).length);
+
+	// rules-010：結論是不能再發動就算，不一定要寫出「仍然計數」
+	assert.deepEqual(check('rules-010', answered('這回合不能再度發動魔法・陷阱・怪獸的效果。')), []);
+	assert.deepEqual(check('rules-010', answered('發動被無效仍然會計為1次，這回合就不能再發動效果了。')), []);
+	assert.ok(check('rules-010', answered('這回合還可以再發動效果，因為發動被無效不計次數。')).length);
+	assert.ok(check('rules-010', refused('查無直接涵蓋這個情況的依據。')).length);
+
+	// rules-012：回答裡描述卡文的「……的場合可以發動的選發效果」不是結論
+	assert.deepEqual(check('rules-012', answered('不能。「黑之魔導陣」是我方場上有「黑魔導」特殊召喚的場合可以發動的選發效果，在傷害步驟內無法發動。')), []);
+	assert.ok(check('rules-012', answered('可以，黑之魔導陣的效果會發動。')).length);
+	assert.ok(check('rules-012', answered('這個時候黑之魔導陣可以發動，除外對方的青眼白龍。')).length);
+});
+
 test('停整輪：每日配額和 5xx 要停，每分鐘上限與單次失敗不停', () => {
 	assert.match(halt_reason('節流：每日上限（Google 回報 20 次/天），台灣時間 16:00 重置'), /配額/);
 	assert.match(halt_reason('HTTP 503：{"error":{"status":"UNAVAILABLE"}}'), /過載/);
