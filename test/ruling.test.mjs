@@ -241,10 +241,18 @@ test('多頁清單：每一頁都抓完才比對，第二頁的撤銷也看得�
 	assert.ok(!fids(96).includes(2140));
 });
 
+test('超過 300 條但沒超過 400 條：四頁抓完整', async t => {
+	const site = official_site(t, many(5000, 307));
+	await refresh_rulings(99);
+	assert.equal(cache_state(99).complete, true);
+	assert.equal(fids(99).length, 307);
+	assert.equal(site.requests.filter(r => r === 'list').length, 4);
+});
+
 test('清單沒抓完整（超過分頁上限）：不移除任何東西', async t => {
 	const site = official_site(t, { 971: entry('2026-01-01') });
 	await refresh_rulings(97);
-	site.rulings = many(3000, 350);
+	site.rulings = many(3000, 450);
 	expire();
 	await refresh_rulings(97);
 	assert.equal(cache_state(97).complete, false);
