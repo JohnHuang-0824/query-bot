@@ -69,8 +69,9 @@ const RATE = {
 	// 等一次比直接回「目前無法查詢」好。每日配額不會走到這裡（上面先擋掉了）。
 	INTERACTIVE_MAX_WAIT_MS: Number(process.env.GEMINI_MAX_WAIT_MS) || 60_000,
 	// 單次請求（含讀回應）等多久。正常 20–35 秒內回得來，沒有上限的話對方
-	// 卡住時使用者要盯著「思考中」好幾分鐘。
-	TIMEOUT_MS: 90_000,
+	// 卡住時使用者要盯著「思考中」好幾分鐘。量比較慢的模型要多久回應時才用
+	// GEMINI_TIMEOUT_MS 調長，平常不要動。
+	TIMEOUT_MS: Number(process.env.GEMINI_TIMEOUT_MS) || 90_000,
 };
 
 // YGO_RULING_DB 是給測試用的，同 ygo-ruling.mjs。

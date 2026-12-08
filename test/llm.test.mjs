@@ -4,7 +4,7 @@
 
 // ⚠️ 一定要是第一個 import：下面兩個模組載入時就讀環境變數、開資料庫。
 //    金鑰換成假的，.env 裡真的那把不會被讀到；本機節流上限一併清掉。
-import 'data:text/javascript,Object.assign(process.env, { YGO_RULING_DB: ":memory:", GEMINI_API_KEY: "test-key", ANTHROPIC_API_KEY: "test-key", GEMINI_RPM: "", GEMINI_RPD: "", CLAUDE_RPM: "", CLAUDE_RPD: "", GEMINI_MODEL: "gemini-2.5-flash", GEMINI_THINKING_SELECT: "", GEMINI_THINKING_ANSWER: "" });';
+import 'data:text/javascript,Object.assign(process.env, { YGO_RULING_DB: ":memory:", GEMINI_API_KEY: "test-key", ANTHROPIC_API_KEY: "test-key", GEMINI_RPM: "", GEMINI_RPD: "", CLAUDE_RPM: "", CLAUDE_RPD: "", GEMINI_MODEL: "gemini-2.5-flash", GEMINI_THINKING_SELECT: "", GEMINI_THINKING_ANSWER: "", GEMINI_TIMEOUT_MS: "" });';
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -164,6 +164,22 @@ test('Gemini：回報思考用量；沒有思考記成 0；版本跟設定不同
 	assert.equal((await gemini.generate('問題')).thought_tokens, 0);
 	assert.equal(warn.mock.callCount(), 1);
 	assert.match(warn.mock.calls[0].arguments[0], /設定的是 gemini-2\.5-flash，實際回應的是 別的版本/);
+});
+
+test('Gemini：單次逾時預設 90 秒，GEMINI_TIMEOUT_MS 可以調', async t => {
+	const waited = [];
+	t.mock.method(AbortSignal, 'timeout', ms => {
+		waited.push(ms);
+		return new AbortController().signal;
+	});
+	fake_api(t, () => providers[0].ok(), () => providers[0].ok());
+	// 逾時在模組載入時就讀進去，要另一個值就得再載一份
+	process.env.GEMINI_TIMEOUT_MS = '240000';
+	t.after(() => process.env.GEMINI_TIMEOUT_MS = '');
+	const slow = await import('../ygo-gemini.mjs?timeout');
+	await gemini.generate('問題');
+	await slow.generate('問題');
+	assert.deepEqual(waited, [90_000, 240_000]);
 });
 
 const exhausted = () => Response.json({
