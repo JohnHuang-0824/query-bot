@@ -33,7 +33,7 @@
 cp .env.example .env
 ```
 
-四個都要填。`GUILD_ID` 是**你自己的私人測試伺服器**。
+四個都要填。`GUILD_ID` 是**你自己的私人測試伺服器**，多個用逗號分開。
 
 #### `/ask` 的模型設定（選填，預設用 Gemini）
 
@@ -167,10 +167,21 @@ identify，而 Discord 對 identify 有每日上限。只在程式碼真的變�
 | 指令標記 | 註冊到哪 |
 |---|---|
 | （無） | **全域** —— 所有加了這個 bot 的伺服器 |
-| `experimental: true` | **只有 `GUILD_ID`** 那一個伺服器 |
+| `experimental: true` | **只有 `GUILD_ID`** 列出的伺服器 |
 
 所以 `commands/ruling.js` 在開發期間一律掛 `experimental: true`。
 它從結構上就不會外流，而之後要公開只是拿掉一行。
+
+### 再加一個自己的伺服器
+
+1. 邀請 bot 進去（scopes `bot` + `applications.commands`；Public Bot 維持
+   關閉，只有你能加）。
+2. `.env` 的 `GUILD_ID` 用逗號接上新的 ID，再 `up -d --build`。
+3. 私訊 bot `deploy!`。
+
+順序不能反：bot 還沒進那個伺服器就註冊會失敗（Missing Access）。從清單
+拿掉某個 ID，那邊已經註冊的指令不會跟著消失。`/ask` 的每人每日次數和模型
+額度是各伺服器共用的。
 
 ---
 

@@ -7,7 +7,7 @@ import { take_ask_slot } from '../ygo-ask-limit.mjs';
 
 export const module_url = import.meta.url;
 
-// ⚠️ 開發期間只註冊到 GUILD_ID 那個測試伺服器。
+// ⚠️ 開發期間只註冊到 GUILD_ID 列出的測試伺服器。
 export const experimental = true;
 
 /**

@@ -6,7 +6,7 @@ import {
 
 export const module_url = import.meta.url;
 
-// ⚠️ 跟 /ruling 一樣，開發期間只註冊到 GUILD_ID 那個測試伺服器。
+// ⚠️ 跟 /ruling 一樣，開發期間只註冊到 GUILD_ID 列出的測試伺服器。
 export const experimental = true;
 
 /**

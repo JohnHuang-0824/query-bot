@@ -9,7 +9,7 @@ import {
 export const module_url = import.meta.url;
 
 // ⚠️ 開發期間一律掛 experimental —— deploy-commands.js 會把它**只**註冊到
-//    GUILD_ID 那一個測試伺服器，不會全域公開。
+//    GUILD_ID 列出的測試伺服器，不會全域公開。
 //    等 salix5/cdb#1 回覆、確定可以公開之後，才拿掉這一行。
 export const experimental = true;
 
