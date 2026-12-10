@@ -1,6 +1,6 @@
 import { SlashCommandBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import { answer_question } from '../ygo-answer.mjs';
-import { get_section, section_url } from '../ygo-rules.mjs';
+import { get_section, section_url, toc_rows } from '../ygo-rules.mjs';
 import { get_ruling } from '../ygo-ruling.mjs';
 import { get_card } from '../ygo-query.mjs';
 import { take_ask_slot } from '../ygo-ask-limit.mjs';
@@ -93,6 +93,23 @@ export function related_lines(related, max = MAX_RELATED) {
 	];
 }
 
+/**
+ * 照卡文比對出來的取對象說明（見 ygo-targeting.mjs），拒答時附上。
+ * ⚠️ 只說「這個限制管不到它」，不說能不能發動 —— 其他條件程式沒有看。
+ *
+ * @param {{ card: string, effect: string, restricted_by: string, clause: string } | null | undefined} note
+ */
+export function card_note_lines(note) {
+	if (!note)
+		return [];
+	// 章節編號每次匯入都可能變，用路徑找
+	const rule = toc_rows().find(s => s.path.trim().endsWith('效果的对象 › 取对象'));
+	return [
+		`「${note.card}」${note.effect}的卡文沒有寫取對象，所以「${note.restricted_by}」的「${note.clause}」管不到它。能不能發動仍要看其他條件。`,
+		rule ? rule_line(rule.id) : null,
+	].filter(Boolean);
+}
+
 // 畫面和日誌寫實際回應的版本：設定的名稱可能早就被供應者轉到別的模型。對方
 // 都沒回報時才寫設定的名稱。
 function shown_model(r) {
@@ -135,6 +152,7 @@ export async function execute(interaction) {
 
 	const sources = source_lines(r);
 	const related = r.refused ? related_lines(r.related) : [];
+	const card_note = r.refused ? card_note_lines(r.card_note) : [];
 	const head = r.refused ? '🔸 **查無足夠依據**' : '';
 	// 把問題一起顯示。slash command 的參數在不同客戶端顯示方式不一，長問題
 	// 還會被截斷 —— 而這種回答常常被截圖轉貼，沒有問題就看不懂在答什麼。
@@ -144,12 +162,14 @@ export async function execute(interaction) {
 		head,
 		r.answer,
 		sources.length ? `\n**出處**\n${sources.join('\n')}` : '',
+		card_note.length ? `\n**卡文比對**（程式照卡文判斷，不是模型回答）\n${card_note.join('\n')}` : '',
 		related.length ? `\n**檢索到的相關資料**（不一定能回答你的問題）\n${related.join('\n')}` : '',
 		`-# 非官方裁定，僅供參考｜規則出自 OCG Rule，裁定出自 Konami 官方資料庫｜${shown_model(r)}`,
 	].filter(Boolean).join('\n');
 
 	const rows = [];
-	if (!r.refused || sources.length) {
+	// 卡文比對也是對使用者下的說法，一樣要能回報
+	if (!r.refused || sources.length || card_note.length) {
 		const row = new ActionRowBuilder().addComponents(
 			new ButtonBuilder()
 				.setStyle(ButtonStyle.Link)

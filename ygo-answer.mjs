@@ -12,6 +12,7 @@
  */
 
 import { generate, model_name } from './ygo-llm.mjs';
+import { targeting_note } from './ygo-targeting.mjs';
 import { build_toc, collect_sections, expand_stubs, get_section, toc_rows, corpus_state } from './ygo-rules.mjs';
 import { resolve_id, display_name, find_names } from './ygo-alias.mjs';
 import { get_card } from './ygo-query.mjs';
@@ -426,6 +427,7 @@ export function pick_rulings(lists, limit) {
  *   recovered：第一段沒給、從問題原文比對補上的卡。
  *   related：檢索到、送進第二段的規則章節與裁定編號（順序同送進去的順序），不論
  *   最後有沒有被引用。拒答時畫面上列出來；第一段就失敗的回傳沒有這個欄位。
+ *   card_note：照卡文就能確定的取對象說明（見 ygo-targeting.mjs），沒有就是 null。
  *   fabricated：dropped 裡指向沒送過的東西的那幾筆（見 verify_cites）。
  *   raw_answer：回答被程式作廢時模型原本寫的內容，只給評測與除錯看，
  *   ⚠️ 不可以顯示給使用者 —— 它就是沒通過檢查的那份。
@@ -495,10 +497,13 @@ export async function answer_question(question, opts = {}) {
 	//    就會遇到，所以記下來回傳，由指令層寫進日誌，才有地方知道該補哪些別名。
 	const unresolved = [];
 	const added = new Set();
+	// 卡名與完整卡文，給 targeting_note 用（card_ctx 的會截斷）
+	const full_texts = [];
 	const add_card = async (id, card) => {
 		added.add(card.id);
 		resolved.push(display_name(id));
 		const text = card.text?.description;
+		full_texts.push({ name: display_name(id), text });
 		if (text && !card_ctx.some(c => c.id === card.id)) {
 			card_ctx.push({
 				id: card.id,
@@ -551,6 +556,8 @@ export async function answer_question(question, opts = {}) {
 	// 這次檢索到、送進第二段的章節與裁定編號。拒答時沒有任何引用，畫面上就列這個
 	// 給使用者自己看（見 commands/ask.js）。debug 裡是給人讀的字串，這是編號。
 	base.related = { rule_ids: rules.map(r => r.id), ruling_fids: ruling_ctx.map(r => r.fid) };
+	// 照卡文就能確定的事，不經過模型；拒答時顯示。
+	base.card_note = targeting_note(question, full_texts);
 
 	// ⚠️ 診斷用。配額是每天 20 次，而「為什麼答不出來」幾乎都要看中間
 	//    狀態才知道 —— 選了哪幾節、卡名解析成什麼、送了哪幾條裁定。
@@ -681,6 +688,7 @@ export async function answer_question(question, opts = {}) {
 		answer: refused ? refusal_answer() : strip_marks(parsed.answer).trim(),
 		rule_ids, ruling_fids, card_ids, cards: resolved, debug, quotes, unresolved, recovered, model_versions, thought_tokens,
 		related: base.related,
+		card_note: base.card_note,
 		...(dropped.length ? { dropped, fabricated } : {}),
 		...(hedges.length ? { hedges } : {}),
 	};

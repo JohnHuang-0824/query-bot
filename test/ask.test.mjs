@@ -657,7 +657,7 @@ test('流程：第一段挑到空殼母章節時，子章節也送進第二段',
 
 // ⚠️ 指令走真正的模型呼叫路徑，一定要把 fetch 換掉 —— 開發機的 .env 有金鑰，
 //    漏掉的話測試會吃掉真的配額。
-async function run_command(t, user_id, respond) {
+async function run_command(t, user_id, respond, question = '這張卡可以發動嗎？') {
 	const { execute } = await import('../commands/ask.js');
 	// 開發機的 .env 可能開著相關性檢查，那會多一次模型呼叫
 	const saved_relevance = process.env.ASK_RELEVANCE_CHECK;
@@ -669,14 +669,20 @@ async function run_command(t, user_id, respond) {
 			process.env.ASK_RELEVANCE_CHECK = saved_relevance;
 	});
 	const real = globalThis.fetch;
-	t.mock.method(globalThis, 'fetch', async (url, init) =>
-		String(url).includes(':generateContent') ? respond() : real(url, init));
+	t.mock.method(globalThis, 'fetch', async (url, init) => {
+		if (String(url).includes(':generateContent'))
+			return respond();
+		// 問題帶卡名時指令會去抓官方裁定，測試不連過去
+		if (String(url).includes('db.yugioh-card.com'))
+			return new Response('', { status: 404 });
+		return real(url, init);
+	});
 	t.mock.method(console, 'error', () => {});
 	t.mock.method(console, 'warn', () => {});
 	const replies = [];
 	await execute({
 		user: { id: user_id },
-		options: { getString: () => '這張卡可以發動嗎？' },
+		options: { getString: () => question },
 		deferReply: async () => {},
 		editReply: async m => replies.push(typeof m === 'string' ? m : m.content),
 	});
@@ -724,6 +730,21 @@ test('指令：有作答時只列被引用的出處，不列相關資料', async
 	const { reply: shown } = await run_command(t, 'cmd-cited', two_stage(select(), reply()));
 	assert.match(shown, /\*\*出處\*\*\n・規則：內容完整的章節 </);
 	assert.doesNotMatch(shown, /檢索到的相關資料/);
+});
+
+const TARGET_QUESTION = '我方聖徒薊主表側表示存在的情況下，對手是否能發動雙心切換的2效果';
+const TARGET_SELECT = () => select([LEAF.id], ['聖徒薊主', '雙心切換']);
+
+test('指令：拒答時附上卡文比對，說明是程式判斷的', async t => {
+	const { reply: shown } = await run_command(t, 'cmd-note', two_stage(TARGET_SELECT(), reply({ refused: true, cites: [] })), TARGET_QUESTION);
+	assert.match(shown, /查無足夠依據/);
+	assert.match(shown, /\*\*卡文比對\*\*（程式照卡文判斷，不是模型回答）\n「雙心切換」②的卡文沒有寫取對象，所以「聖徒薊主」的「不能將.+作為效果的對象」管不到它。能不能發動仍要看其他條件。/);
+});
+
+test('指令：模型有作答時不附卡文比對', async t => {
+	const { reply: shown } = await run_command(t, 'cmd-note-answered', two_stage(TARGET_SELECT(), reply()), TARGET_QUESTION);
+	assert.match(shown, /\*\*出處\*\*/);
+	assert.doesNotMatch(shown, /卡文比對/);
 });
 
 test('指令：相關資料章節與裁定各最多列 3 條，找不到的章節不列', async () => {
